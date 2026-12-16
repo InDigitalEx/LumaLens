@@ -13,17 +13,21 @@ import {
   Keyboard,
   Layers,
   Sparkles,
+  X,
 } from "lucide-react";
 import {
   AppConfig,
   ModelDownloadProgress,
   ModelsStatus,
+  OcrEngine,
   TranslatorEngine,
   UiTheme,
 } from "../types/config";
 import { TRANSLATION_LANGUAGES, UI_LANGUAGES } from "../i18n/translations";
 import { UI_THEMES } from "../presets/visualPresets";
 import { HotkeyInput } from "./HotkeyInput";
+import { ModelDownloadModal } from "./ModelDownloadModal";
+import { CustomSelect } from "./CustomSelect";
 
 export interface TranslatorMeta {
   id: TranslatorEngine;
@@ -205,19 +209,28 @@ export function OnboardingWizard({
   onFinish: (openZones: boolean) => void;
 }) {
   const [step, setStep] = useState(0);
-  const [modelsStatus, setModelsStatus] = useState<ModelsStatus | null>(null);
+  const [mobileStatus, setMobileStatus] = useState<ModelsStatus | null>(null);
+  const [serverStatus, setServerStatus] = useState<ModelsStatus | null>(null);
+  const [modalEngine, setModalEngine] = useState<OcrEngine | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [dlProgress, setDlProgress] = useState<ModelDownloadProgress | null>(null);
   const [dlError, setDlError] = useState("");
 
-  const isRu = config.uiLanguage === "ru" || config.uiLanguage === "uk";
+  const isRu = config.uiLanguage === "ru";
   const theme = UI_THEMES[config.uiTheme] || UI_THEMES.glass;
 
   useEffect(() => {
     invoke<ModelsStatus>("check_ppocr_models", {
       modelsDir: config.onnxModelsDir,
+      variant: "mobile",
     })
-      .then(setModelsStatus)
+      .then(setMobileStatus)
+      .catch(() => {});
+    invoke<ModelsStatus>("check_ppocr_models", {
+      modelsDir: config.onnxModelsDir,
+      variant: "server",
+    })
+      .then(setServerStatus)
       .catch(() => {});
 
     const unlisten = listen<ModelDownloadProgress>(
@@ -231,15 +244,33 @@ export function OnboardingWizard({
     };
   }, [config.onnxModelsDir]);
 
-  const handleDownloadModels = async () => {
+  const selectOcrEngine = (eng: OcrEngine) => {
+    if (eng === "onnx_directml" && !mobileStatus?.installed) {
+      setDlError("");
+      setModalEngine("onnx_directml");
+      return;
+    }
+    if (eng === "onnx_server" && !serverStatus?.installed) {
+      setDlError("");
+      setModalEngine("onnx_server");
+      return;
+    }
+    onSave({ ...config, ocrEngine: eng });
+  };
+
+  const handleDownloadModels = async (targetEngine: OcrEngine) => {
+    const variant = targetEngine === "onnx_server" ? "server" : "mobile";
     setDownloading(true);
     setDlError("");
     try {
       const status = await invoke<ModelsStatus>("download_ppocr_models", {
         modelsDir: config.onnxModelsDir,
+        variant,
       });
-      setModelsStatus(status);
-      await onSave({ ...config, ocrEngine: "onnx_directml" });
+      if (variant === "server") setServerStatus(status);
+      else setMobileStatus(status);
+      await onSave({ ...config, ocrEngine: targetEngine });
+      setModalEngine(null);
     } catch (err) {
       setDlError(String(err));
     } finally {
@@ -274,19 +305,29 @@ export function OnboardingWizard({
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div
-              key={i}
-              className={`h-1.5 rounded-full transition-all duration-300 ${
-                i === step
-                  ? "w-7 bg-cyan-400"
-                  : i < step
-                    ? "w-3 bg-cyan-400/50"
-                    : "w-3 bg-white/15"
-              }`}
-            />
-          ))}
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-1.5">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div
+                key={i}
+                className={`h-1.5 rounded-full transition-all duration-300 ${
+                  i === step
+                    ? "w-7 bg-cyan-400"
+                    : i < step
+                      ? "w-3 bg-cyan-400/50"
+                      : "w-3 bg-white/15"
+                }`}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => invoke("quit_app")}
+            title={isRu ? "Закрыть приложение" : "Close Application"}
+            className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-red-500/80 text-slate-300 hover:text-white transition"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
@@ -305,7 +346,7 @@ export function OnboardingWizard({
           <span className="font-mono text-white/90">{config.sourceLang.toUpperCase()} → {config.targetLang.toUpperCase()}</span>
           <span className="opacity-40">•</span>
           <span className="text-violet-300 font-medium">
-            {config.ocrEngine === "onnx_directml" ? "PP-OCRv4" : "Windows OCR"}
+            {config.ocrEngine === "onnx_server" ? "PP-OCRv4 HD" : config.ocrEngine === "onnx_directml" ? "PP-OCRv4" : "Windows OCR"}
           </span>
           <span className="opacity-40">•</span>
           <span className="text-emerald-300 font-medium">
@@ -352,7 +393,7 @@ export function OnboardingWizard({
                         onClick={() => onSave({ ...config, uiLanguage: l.code })}
                         className={`py-2 px-3 rounded-xl text-xs border transition ${
                           config.uiLanguage === l.code
-                            ? "border-cyan-400 bg-cyan-500/20 text-white font-semibold"
+                            ? "!border-cyan-400 ring-2 ring-cyan-400/35 !bg-cyan-500/20 text-white font-semibold"
                             : "border-white/10 bg-black/25 opacity-75 hover:opacity-100"
                         }`}
                       >
@@ -373,7 +414,7 @@ export function OnboardingWizard({
                         onClick={() => onSave({ ...config, uiTheme: th })}
                         className={`py-2.5 px-3 rounded-xl text-xs border transition ${
                           config.uiTheme === th
-                            ? "border-cyan-400 bg-cyan-500/20 text-white font-semibold"
+                            ? "!border-cyan-400 ring-2 ring-cyan-400/35 !bg-cyan-500/20 text-white font-semibold"
                             : "border-white/10 bg-black/25 opacity-75 hover:opacity-100"
                         }`}
                       >
@@ -402,39 +443,26 @@ export function OnboardingWizard({
                   <label className="block text-xs opacity-70 mb-1.5">
                     {isRu ? "Язык в игре" : "Game Language"}
                   </label>
-                  <select
+                  <CustomSelect
+                    theme={config.uiTheme}
                     value={config.sourceLang}
-                    onChange={(e) =>
-                      onSave({ ...config, sourceLang: e.target.value })
-                    }
-                    className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
-                  >
-                    {TRANSLATION_LANGUAGES.map((l) => (
-                      <option key={l.code} value={l.code}>
-                        {l.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => onSave({ ...config, sourceLang: val })}
+                    options={TRANSLATION_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                  />
                 </div>
                 <div>
                   <label className="block text-xs opacity-70 mb-1.5">
                     {isRu ? "Переводить на" : "Translate To"}
                   </label>
-                  <select
+                  <CustomSelect
+                    theme={config.uiTheme}
                     value={config.targetLang}
-                    onChange={(e) =>
-                      onSave({ ...config, targetLang: e.target.value })
-                    }
-                    className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
-                  >
-                    {TRANSLATION_LANGUAGES.filter((l) => l.code !== "auto").map(
-                      (l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.label}
-                        </option>
-                      )
-                    )}
-                  </select>
+                    onChange={(val) => onSave({ ...config, targetLang: val })}
+                    options={TRANSLATION_LANGUAGES.filter((l) => l.code !== "auto").map((l) => ({
+                      value: l.code,
+                      label: l.label,
+                    }))}
+                  />
                 </div>
               </div>
 
@@ -473,7 +501,7 @@ export function OnboardingWizard({
                       }
                       className={`p-3 rounded-xl border text-left transition ${
                         config.translationMode === m.id
-                          ? "border-cyan-400 bg-cyan-500/15"
+                          ? "!border-cyan-400 ring-2 ring-cyan-400/35 !bg-cyan-500/15"
                           : "border-white/10 bg-black/25 opacity-75 hover:opacity-100"
                       }`}
                     >
@@ -492,105 +520,102 @@ export function OnboardingWizard({
               initial={{ opacity: 0, x: 24 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -24 }}
-              className="max-w-2xl mx-auto w-full space-y-4"
+              className="max-w-3xl mx-auto w-full space-y-4"
             >
-              <h2 className="text-xl font-bold">
-                {isRu ? "Движок распознавания текста (OCR)" : "OCR Engine"}
-              </h2>
-              <div className="grid grid-cols-2 gap-4">
-                <button
-                  onClick={() => onSave({ ...config, ocrEngine: "windows_ocr" })}
-                  className={`${theme.panel} p-4 text-left transition ${
-                    config.ocrEngine === "windows_ocr"
-                      ? "border-cyan-400 bg-cyan-500/15"
-                      : "opacity-80 hover:opacity-100"
-                  }`}
-                >
-                  <div className="text-xs font-bold mb-1">
-                    Windows OCR (Встроенный)
-                  </div>
-                  <p className="text-[11px] opacity-75 leading-relaxed">
-                    {isRu
-                      ? "Не требует скачивания, 0% нагрузки на видеокарту, мгновенный старт. Отлично подходит для чётких субтитров."
-                      : "Zero download, 0% GPU load, instant start. Great for crisp subtitles."}
-                  </p>
-                </button>
-
-                <button
-                  onClick={() => onSave({ ...config, ocrEngine: "onnx_directml" })}
-                  className={`${theme.panel} p-4 text-left transition ${
-                    config.ocrEngine === "onnx_directml"
-                      ? "border-cyan-400 bg-cyan-500/15"
-                      : "opacity-80 hover:opacity-100"
-                  }`}
-                >
-                  <div className="text-xs font-bold mb-1 flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-cyan-300" />
-                    PP-OCRv4 (DirectML GPU)
-                  </div>
-                  <p className="text-[11px] opacity-75 leading-relaxed">
-                    {isRu
-                      ? "Нейросеть (~15 МБ): намного лучше читает стилизованные игровые шрифты, обводку, тени и мелкие цифры."
-                      : "Neural OCR (~15 MB): far better at stylized game fonts, outlines, and noisy backgrounds."}
-                  </p>
-                </button>
+              <div>
+                <h2 className="text-xl font-bold">
+                  {isRu ? "Движок распознавания текста (OCR)" : "OCR Engine"}
+                </h2>
+                <p className="text-xs opacity-70 mt-1">
+                  {isRu
+                    ? "Выберите встроенный движок Windows или скачайте нейросеть для сложных игровых шрифтов."
+                    : "Choose built-in Windows OCR or download a neural model for stylized game fonts."}
+                </p>
               </div>
-
-              <div className={`${theme.panel} p-4 flex items-center justify-between gap-4`}>
-                <div className="text-xs">
-                  <div className="font-semibold text-cyan-200 mb-0.5">
-                    {isRu
-                      ? "Модели PP-OCRv4 (скачиваются по желанию)"
-                      : "PP-OCRv4 Models (optional download)"}
-                  </div>
-                  <div className="text-[11px] opacity-70">
-                    {modelsStatus?.installed
-                      ? isRu
-                        ? "Модели уже установлены и готовы к работе."
-                        : "Models are installed and ready."
-                      : isRu
-                        ? "Если нужен максимальный процент распознавания в играх — скачайте модели в 1 клик."
-                        : "Download models in 1 click for best game font accuracy."}
-                  </div>
-                  {dlProgress && downloading && (
-                    <div className="mt-2">
-                      <div className="text-[10px] text-cyan-300 mb-1">
-                        {dlProgress.status} ({dlProgress.percent}%)
+              <div className="grid grid-cols-3 gap-3">
+                {[
+                  {
+                    id: "windows_ocr" as OcrEngine,
+                    title: "Windows OCR",
+                    badge: isRu ? "Встроен" : "Built-in",
+                    desc: isRu
+                      ? "0% нагрузки на видеокарту, мгновенный старт, поддержка всех языков Windows."
+                      : "0% GPU load, instant start, supports all Windows languages.",
+                    speed: 5,
+                    load: 5,
+                    fonts: 3,
+                    installed: true,
+                  },
+                  {
+                    id: "onnx_directml" as OcrEngine,
+                    title: "PP-OCRv4 Fast",
+                    badge: mobileStatus?.installed
+                      ? isRu ? "Установлен" : "Installed"
+                      : "~15 MB",
+                    desc: isRu
+                      ? "Быстрая нейросеть для игр. Хорошо читает обводку, тени и субтитры на GPU."
+                      : "Fast neural OCR for games. Great with outlines, shadows, and subtitles.",
+                    speed: 4,
+                    load: 3,
+                    fonts: 4,
+                    installed: !!mobileStatus?.installed,
+                  },
+                  {
+                    id: "onnx_server" as OcrEngine,
+                    title: "PP-OCRv4 HD",
+                    badge: serverStatus?.installed
+                      ? isRu ? "Установлен" : "Installed"
+                      : "~203 MB",
+                    desc: isRu
+                      ? "Тяжеловесная HD-нейросеть: максимальная точность для сложных шрифтов и мелкого HUD."
+                      : "Heavyweight HD neural model: peak accuracy on tough fonts and tiny HUD.",
+                    speed: 3,
+                    load: 2,
+                    fonts: 5,
+                    installed: !!serverStatus?.installed,
+                  },
+                ].map((opt) => {
+                  const selected = config.ocrEngine === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => selectOcrEngine(opt.id)}
+                      className={`${theme.panel} p-3.5 text-left transition flex flex-col gap-2 ${
+                        selected
+                          ? "!border-cyan-400 ring-2 ring-cyan-400/40 !bg-cyan-500/15 shadow-[0_0_18px_rgba(0,240,255,0.18)]"
+                          : "opacity-80 hover:opacity-100"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-bold flex items-center gap-1.5">
+                          <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                          {opt.title}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 ${
+                            opt.installed
+                              ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
+                              : "bg-cyan-500/15 text-cyan-200 border border-cyan-400/30"
+                          }`}
+                        >
+                          {opt.id !== "windows_ocr" &&
+                            (opt.installed ? (
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                            ) : (
+                              <Download className="w-2.5 h-2.5" />
+                            ))}
+                          {opt.badge}
+                        </span>
                       </div>
-                      <div className="w-64 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-cyan-400 transition-all"
-                          style={{ width: `${dlProgress.percent}%` }}
-                        />
+                      <p className="text-[11px] opacity-75 leading-snug flex-1">{opt.desc}</p>
+                      <div className="space-y-1 pt-1.5 border-t border-white/10">
+                        <MiniBars label={isRu ? "Скорость" : "Speed"} val={opt.speed} color="bg-cyan-400" />
+                        <MiniBars label={isRu ? "Лёгкость" : "Light"} val={opt.load} color="bg-emerald-400" />
+                        <MiniBars label={isRu ? "Шрифты" : "Fonts"} val={opt.fonts} color="bg-violet-400" />
                       </div>
-                    </div>
-                  )}
-                  {dlError && (
-                    <div className="text-[11px] text-red-400 mt-1">{dlError}</div>
-                  )}
-                </div>
-
-                {modelsStatus?.installed ? (
-                  <span className="flex items-center gap-1.5 text-xs text-emerald-300 font-semibold px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30">
-                    <CheckCircle2 className="w-4 h-4" />
-                    {isRu ? "Установлено" : "Installed"}
-                  </span>
-                ) : (
-                  <button
-                    onClick={handleDownloadModels}
-                    disabled={downloading}
-                    className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs shrink-0 ${theme.accentBg}`}
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {downloading
-                      ? isRu
-                        ? "Скачивание..."
-                        : "Downloading..."
-                      : isRu
-                        ? "Скачать (~15 МБ)"
-                        : "Download (~15 MB)"}
-                  </button>
-                )}
+                    </button>
+                  );
+                })}
               </div>
             </motion.div>
           )}
@@ -617,7 +642,7 @@ export function OnboardingWizard({
                       }
                       className={`p-3 rounded-xl border text-left transition flex flex-col gap-1.5 ${
                         selected
-                          ? "border-cyan-400 bg-cyan-500/15"
+                          ? "!border-cyan-400 ring-2 ring-cyan-400/35 !bg-cyan-500/15"
                           : "border-white/10 bg-black/25 opacity-80 hover:opacity-100"
                       }`}
                     >
@@ -768,7 +793,7 @@ export function OnboardingWizard({
                     {
                       key: "toggleOverlay" as const,
                       defaultVal: "Alt+Shift+O",
-                      label: isRu ? "Показать / скрыть оверлей" : "Toggle Overlay",
+                      label: isRu ? "Включение и выключение" : "Power On / Off",
                     },
                     {
                       key: "translateOnce" as const,
@@ -855,6 +880,17 @@ export function OnboardingWizard({
         </AnimatePresence>
       </div>
 
+      <ModelDownloadModal
+        open={modalEngine !== null}
+        engine={modalEngine}
+        isRu={isRu}
+        downloading={downloading}
+        progress={dlProgress}
+        error={dlError}
+        onConfirmDownload={() => modalEngine && handleDownloadModels(modalEngine)}
+        onClose={() => setModalEngine(null)}
+      />
+
       {/* Footer Navigation */}
       {step < 5 && (
         <div
@@ -877,8 +913,13 @@ export function OnboardingWizard({
           </button>
 
           <button
+            disabled={
+              step === 2 &&
+              ((config.ocrEngine === "onnx_directml" && !mobileStatus?.installed) ||
+                (config.ocrEngine === "onnx_server" && !serverStatus?.installed))
+            }
             onClick={() => setStep((s) => Math.min(5, s + 1))}
-            className={`flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs ${theme.accentBg}`}
+            className={`flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs disabled:opacity-40 disabled:cursor-not-allowed ${theme.accentBg}`}
           >
             {isRu ? "Далее" : "Next"}
             <ArrowRight className="w-3.5 h-3.5" />

@@ -40,6 +40,10 @@ pub struct TranslationZone {
     pub enabled: bool,
     #[serde(default)]
     pub full_screen: bool,
+    #[serde(default = "default_true")]
+    pub preserve_layout: bool,
+    #[serde(default = "default_true")]
+    pub adaptive_font_size: bool,
     pub capture_rect: Rect,
     pub output_mode: String, // "separate" | "in_place"
     pub output_rect: Rect,
@@ -98,10 +102,59 @@ pub struct AppConfig {
     pub hotkeys: HotkeyConfig,
     pub api_keys: ApiKeysConfig,
     pub zones: Vec<TranslationZone>,
+    #[serde(default)]
+    pub full_screen_mode: bool,
+    #[serde(default = "default_full_screen_zone")]
+    pub full_screen_zone: TranslationZone,
 }
 
 fn default_auto_hide() -> u64 {
     0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_full_screen_zone() -> TranslationZone {
+    TranslationZone {
+        id: "fullscreen".into(),
+        name: "Full Screen".into(),
+        enabled: true,
+        full_screen: true,
+        preserve_layout: true,
+        adaptive_font_size: true,
+        capture_rect: Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        },
+        output_mode: "separate".into(),
+        output_rect: Rect {
+            x: 280,
+            y: 780,
+            width: 1360,
+            height: 150,
+        },
+        visual: TextVisualStyle {
+            preset_id: "cinema-clean".into(),
+            font_family: "'Plus Jakarta Sans', 'Segoe UI', sans-serif".into(),
+            font_size: 24,
+            font_weight: 600,
+            text_color: "#FFFFFF".into(),
+            outline_color: "#000000".into(),
+            outline_width: 1.8,
+            shadow_blur: 12,
+            glow_color: "#00F0FF".into(),
+            glow_intensity: 0.0,
+            backdrop_opacity: 0.0,
+            backdrop_blur: 0,
+            border_radius: 12,
+            text_align: "center".into(),
+            animation: "fade".into(),
+        },
+    }
 }
 
 impl Default for AppConfig {
@@ -151,6 +204,8 @@ impl Default for AppConfig {
                     name: "Subtitles".into(),
                     enabled: true,
                     full_screen: false,
+                    preserve_layout: true,
+        adaptive_font_size: true,
                     capture_rect: Rect {
                         x: 360,
                         y: 820,
@@ -187,6 +242,8 @@ impl Default for AppConfig {
                     name: "HUD / Stats".into(),
                     enabled: false,
                     full_screen: false,
+                    preserve_layout: true,
+        adaptive_font_size: true,
                     capture_rect: Rect {
                         x: 40,
                         y: 40,
@@ -219,6 +276,8 @@ impl Default for AppConfig {
                     },
                 },
             ],
+            full_screen_mode: false,
+            full_screen_zone: default_full_screen_zone(),
         }
     }
 }
@@ -244,7 +303,8 @@ pub fn config_path() -> PathBuf {
 pub fn load_config() -> AppConfig {
     let path = config_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            cfg.zones.retain(|z| z.id != "zone-fullscreen");
             return cfg;
         }
     }

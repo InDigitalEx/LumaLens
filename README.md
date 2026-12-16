@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="docs/assets/lumalens-logo.png" alt="LumaLens Logo" width="128" height="128" />
+  <img src="docs/assets/lumalens-logo.png" alt="Логотип LumaLens" width="128" height="128" />
   <h1>LumaLens</h1>
-  <p><strong>Real-Time Gaming Screen Translator Overlay</strong></p>
+  <p><strong>Игровой оверлей-переводчик экрана в реальном времени</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Tauri-v2-24C8D8?style=flat-square&logo=tauri&logoColor=white" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/Rust-2021-DEA584?style=flat-square&logo=rust&logoColor=black" alt="Rust" />
@@ -11,72 +11,81 @@
   </p>
 </div>
 
-**LumaLens** is a lightweight, anti-cheat-safe Windows desktop application for real-time translation of game subtitles, HUD elements, and on-screen stats. Built with **Tauri v2 (Rust)** and **React + TypeScript + Framer Motion**.
+**LumaLens** — лёгкое и безопасное для античитов настольное приложение для Windows, предназначенное для перевода игровых субтитров, элементов интерфейса, диалогов и характеристик на экране в реальном времени. Построено на **Tauri v2 (Rust)** и **React + TypeScript + Tailwind CSS + Framer Motion**.
 
 ---
 
-## Key Features
+## Основные возможности
 
-- **Anti-Cheat Safe External Overlay:** Uses a standard transparent, click-through OS window (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE`) with zero DLL injection, DirectX hooking, or game memory reading.
-- **Selectable Capture Pipeline:** Switch between **DXGI Desktop Duplication**, **Windows Graphics Capture (WGC)**, and **GDI BitBlt** with live performance & resource ratings.
-- **Dual OCR Architecture:**
-  - **Windows.Media.Ocr (WinRT):** Zero GPU load, instant startup, built into Windows 10/11.
-  - **PP-OCRv4 (ONNX Runtime + DirectML):** GPU-accelerated neural OCR for stylized game fonts, outlines, and noisy scenes — downloadable in 1 click directly inside the app.
-- **Frame Diff CPU/GPU Saver:** Fast pixel-diff detection skips OCR and translation completely whenever on-screen text has not changed.
-- **6 Translation Providers + In-Memory Cache:** Google Translate (no key), Google Cloud Translation API, Google Gemini AI, OpenAI / GPT, DeepL, and local offline **Ollama**.
-- **Multi-Zone & Full-Screen Support:** Interactive on-screen zone editor for independent capture and output regions (overlay in-place, separate floating zone, or full-screen capture).
-- **Borderless Text Presets & Themes:** 5 customizable text presets (*Cinema Clean*, *Cyber-HUD Neon*, *Glassmorphism*, *Stealth Minimal*, *Gold RPG Lore*), 3 studio themes, auto-hide timer, and smooth animations.
-- **System Tray, Hotkeys & Autostart:** Localized tray menu, `Auto` / `On-Demand` / `Hold-to-Peek` modes, global shortcuts, and Windows autostart (`--minimized`).
-- **Multilingual UI:** Русский, English, Українська, Deutsch, 日本語, 中文.
+- **Безопасный внешний оверлей (Anti-Cheat Safe):** использует стандартное прозрачное, клик-сквозное окно Windows (`WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE`) и защиту от повторного захвата (`WDA_EXCLUDEFROMCAPTURE`) — без инъекций DLL, хуков DirectX и чтения памяти игры.
+- **Выбираемый конвейер захвата экрана:** переключение между **DXGI Desktop Duplication**, **Windows Graphics Capture (WGC)** и **GDI BitBlt** с наглядными оценками скорости, нагрузки на ЦП и совместимости.
+- **Три движка распознавания текста (OCR):**
+  - **Windows.Media.Ocr (WinRT):** встроен в Windows 10/11, мгновенный запуск и минимальная нагрузка на систему.
+  - **PP-OCRv4 Fast (ONNX + DirectML, ~15 МБ):** быстрая нейросетевая модель с GPU-ускорением через DirectML для стилизованных игровых шрифтов.
+  - **PP-OCRv4 Server HD (ONNX + DirectML, ~203 МБ):** высокоточная нейросетевая модель для мелкого текста, сложных фонов и обводок.
+  - **Загрузка моделей в 1 клик:** удобное модальное окно с описанием модели и анимированным прогресс-баром прямо внутри приложения и в мастере первичной настройки.
+- **Умная фильтрация и экономия ресурсов:** быстрое сравнение кадров (Frame Diff) пропускает неизменившиеся области, а фильтр языка/шума отсеивает случайные символы и текст, уже написанный на целевом языке.
+- **6 провайдеров перевода + кеширование в памяти:** Google Translate (без ключа), Google Cloud Translation API, Google Gemini AI, OpenAI / GPT, DeepL и локальный офлайн-перевод через **Ollama**.
+- **Интерактивный редактор зон и выделенный режим «Весь экран»:**
+  - Независимые рамки захвата и вывода (отдельное плавающее окно, вывод поверх оригинала или режим **«Весь экран»**, автоматически отключающий прочие зоны).
+  - Режим **«На своих местах»** (Spatial Layout) — каждый блок переведённого текста отображается ровно в той позиции зоны, где он был найден в оригинале.
+  - Переименование зон в реальном времени, скрытие выключенных зон, отображение примера текста прямо в зоне вывода и полный редактор стилей внутри редактора зон.
+- **Тонкая настройка стиля текста и тем:** 5 готовых пресетов (*Cinema Clean*, *Cyber-HUD Neon*, *Glassmorphism*, *Stealth Minimal*, *Gold RPG Lore*), выбор шрифта, насыщенности, выравнивания, размера, обводки, тени, свечения, фона, скругления углов, палитра цветов текста, режим мгновенного переключения без анимации и 3 темы оформления (*Glassmorphism*, *Cyber-HUD*, *Fluent Minimal*).
+- **Системный трей, горячие клавиши и автозапуск:** единый переключатель работы (ВКЛ/ВЫКЛ в шапке, по хоткею и в трее), стилизованные иконки меню трея, режимы `Авто` / `По кнопке` / `Удержание`, запись горячих клавиш и автозапуск Windows (`--minimized`).
+- **Мультиязычный интерфейс:** Русский, English, Deutsch.
 
 ---
 
-## Architecture Pipeline
+## Архитектура конвейера
 
 ```text
-Screen Region (DXGI / WGC / GDI)
-  └─▶ Frame Diff Check (skip unchanged frames)
-        └─▶ Upscale + Contrast Boost
-              └─▶ OCR (Windows WinRT OCR / PP-OCRv4 ONNX DirectML)
-                    └─▶ LRU Translation Cache
-                          └─▶ Translator (Google / Gemini / OpenAI / DeepL / Ollama)
-                                └─▶ Transparent Click-Through Overlay
+Область экрана (DXGI / WGC / GDI)
+  └─▶ Проверка изменений кадра (Frame Diff)
+        └─▶ Апскейл + усиление контраста
+              └─▶ OCR (Windows WinRT / PP-OCRv4 Fast / PP-OCRv4 HD ONNX DirectML)
+                    └─▶ Фильтр шума и целевого языка + LRU-кеш переводов
+                          └─▶ Переводчик (Google / Gemini / OpenAI / DeepL / Ollama)
+                                └─▶ Прозрачный клик-сквозной оверлей (с сохранением координат)
 ```
 
 ---
 
-## Project Structure
+## Структура проекта
 
 ```text
 LumaLens/
 ├── .github/workflows/
-│   └── release.yml              # CI/CD: automated Windows release & installer builds
+│   └── release.yml                # CI/CD: автоматическая сборка Windows-релиза и установщиков
 ├── docs/assets/
-│   └── lumalens-logo.png        # Application icon asset
+│   └── lumalens-logo.png          # Логотип приложения
 ├── scripts/
-│   ├── build-release.ps1        # Optimized release & NSIS/MSI installer builder
-│   └── build-release.bat        # One-click Windows build launcher
-├── src/                         # Frontend (React 18 + TypeScript + Tailwind + Framer Motion)
+│   ├── build-release.ps1          # Скрипт оптимизированной релизной сборки и NSIS/MSI
+│   └── build-release.bat          # Запуск сборки на Windows в один клик
+├── src/                           # Фронтенд (React 18 + TypeScript + Tailwind + Framer Motion)
 │   ├── components/
-│   │   ├── SettingsWindow.tsx   # Main settings studio & live pipeline monitor
-│   │   ├── OnboardingWizard.tsx # First-run interactive setup wizard
-│   │   ├── OverlayWindow.tsx    # Borderless click-through translation overlay
-│   │   ├── ZoneEditorWindow.tsx # Visual multi-zone & full-screen editor
-│   │   └── InfoTooltip.tsx      # Contextual hover tooltips
-│   ├── i18n/translations.ts     # 6-language UI localization
-│   ├── presets/visualPresets.ts # Text presets & UI themes
-│   └── types/config.ts          # Shared TypeScript interfaces
-├── src-tauri/                   # Backend (Rust + Tauri v2 + Windows API)
+│   │   ├── SettingsWindow.tsx     # Главное окно настроек и монитор конвейера
+│   │   ├── OnboardingWizard.tsx   # Мастер первичной настройки
+│   │   ├── OverlayWindow.tsx      # Прозрачный клик-сквозной оверлей вывода перевода
+│   │   ├── ZoneEditorWindow.tsx   # Визуальный редактор зон и стилей
+│   │   ├── ModelDownloadModal.tsx # Модальное окно загрузки нейросетевых моделей OCR
+│   │   ├── HotkeyInput.tsx        # Компонент записи глобальных горячих клавиш
+│   │   ├── ToggleSwitch.tsx       # Стилизованный переключатель
+│   │   └── InfoTooltip.tsx        # Контекстные подсказки
+│   ├── i18n/translations.ts       # Локализация интерфейса (Русский, English, Deutsch)
+│   ├── presets/visualPresets.ts   # Пресеты стилей текста, палитра и темы интерфейса
+│   └── types/config.ts            # Общие TypeScript-интерфейсы конфигурации
+├── src-tauri/                     # Бэкенд (Rust + Tauri v2 + Windows API)
+│   ├── icons/                     # Иконки приложения, статуса трея и пунктов меню трея
 │   ├── src/
-│   │   ├── capture.rs           # DXGI / WGC / GDI capture, frame diff & preprocessing
-│   │   ├── ocr.rs               # Windows.Media.Ocr + PP-OCRv4 ONNX DirectML + model downloader
-│   │   ├── translator.rs        # Multi-provider async translator with caching
-│   │   ├── worker.rs            # Background zone scanner & DPI-aware coordinate mapper
-│   │   ├── tray.rs              # Dynamic localized system tray menu & status icon
-│   │   ├── config.rs            # Persistent JSON configuration in AppData
-│   │   └── lib.rs               # Tauri commands, Win32 overlay flags, hotkeys & autostart
-│   ├── Cargo.toml               # Dependencies & LTO release optimizations
-│   └── tauri.conf.json          # Window & NSIS/MSI installer configuration
+│   │   ├── capture.rs             # Захват DXGI / WGC / GDI, Frame Diff и предобработка
+│   │   ├── ocr.rs                 # Windows.Media.Ocr + PP-OCRv4 Fast/HD ONNX + загрузчик
+│   │   ├── translator.rs          # Асинхронный переводчик для 6 провайдеров + кеш
+│   │   ├── worker.rs              # Фоновый сканер зон и маппер координат с учётом DPI
+│   │   ├── tray.rs                # Динамическое локализованное меню трея с иконками
+│   │   ├── config.rs              # Сохранение JSON-конфигурации в AppData
+│   │   └── lib.rs                 # Команды Tauri, Win32-флаги оверлея, хоткеи и автозапуск
+│   ├── Cargo.toml                 # Зависимости и LTO-оптимизации релизной сборки
+│   └── tauri.conf.json            # Настройки окон и установщиков NSIS/MSI
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── README.md
@@ -84,24 +93,25 @@ LumaLens/
 
 ---
 
-## Building from Source (Windows)
+## Сборка из исходников (Windows)
 
-### Prerequisites
+### Требования
 - [Node.js 20+](https://nodejs.org/)
 - [Rust (rustup)](https://rustup.rs/)
-- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (*Desktop development with C++*)
+- [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (*Разработка классических приложений на C++*)
 
-### Development
+### Режим разработки
 ```bash
 npm install
 npm run tauri dev
 ```
 
-### Optimized Release & Installers
-Run `scripts\build-release.bat` or:
+### Оптимизированная релизная сборка и установщики
+Запустите `scripts\build-release.bat` или выполните в PowerShell:
 ```powershell
 .\scripts\build-release.ps1
 ```
-Release artifacts are generated in:
-- **Executable:** `src-tauri/target/release/lumalens.exe`
-- **Installers:** `src-tauri/target/release/bundle/nsis/` and `src-tauri/target/release/bundle/msi/`
+
+Готовые файлы сборки появятся в каталогах:
+- **Исполняемый файл:** `src-tauri/target/release/lumalens.exe`
+- **Установщики:** `src-tauri/target/release/bundle/nsis/` и `src-tauri/target/release/bundle/msi/`

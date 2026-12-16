@@ -8,12 +8,14 @@ mod worker;
 use config::AppConfig;
 use ocr::ModelsStatus;
 use parking_lot::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 pub struct AppState {
     pub config: RwLock<AppConfig>,
+    pub config_gen: AtomicU64,
 }
 
 #[tauri::command]
@@ -30,6 +32,7 @@ fn save_config(app: AppHandle, state: tauri::State<AppState>, new_config: AppCon
         let mut guard = state.config.write();
         *guard = new_config.clone();
     }
+    state.config_gen.fetch_add(1, Ordering::Relaxed);
     config::save_config(&new_config).map_err(|e| e.to_string())?;
     sync_autostart(&app, auto_start);
     tray::update_tray_state(&app, &new_config.ui_language, auto_active, overlay_vis);
@@ -56,13 +59,15 @@ fn translate_now(app: AppHandle) {
 fn test_overlay(app: AppHandle, state: tauri::State<AppState>) {
     set_overlay_visibility(&app, true);
     let cfg = state.config.read().clone();
-    for zone in cfg.zones.iter().filter(|z| z.enabled) {
+    let active_zones: Vec<&config::TranslationZone> = if cfg.full_screen_mode { vec![&cfg.full_screen_zone] } else { cfg.zones.iter().filter(|z| z.enabled && !z.full_screen).collect() };
+    for zone in active_zones {
         let _ = app.emit(
             "translation-update",
             worker::ZoneTranslationPayload {
                 zone_id: zone.id.clone(),
                 original_text: "LumaLens Overlay Test".into(),
                 translated_text: format!("LumaLens: Оверлей работает ({})", zone.name),
+                blocks: vec![],
                 latency_ms: 1,
             },
         );
@@ -70,16 +75,57 @@ fn test_overlay(app: AppHandle, state: tauri::State<AppState>) {
 }
 
 #[tauri::command]
-fn check_ppocr_models(models_dir: String) -> ModelsStatus {
-    ocr::check_models(&models_dir)
+fn preview_zone_style(app: AppHandle, zone_id: String, sample_text: String) {
+    set_overlay_visibility(&app, true);
+    let _ = app.emit(
+        "translation-update",
+        worker::ZoneTranslationPayload {
+            zone_id,
+            original_text: "Preview".into(),
+            translated_text: sample_text,
+            blocks: vec![],
+            latency_ms: 1,
+        },
+    );
 }
 
 #[tauri::command]
-async fn download_ppocr_models(app: AppHandle, models_dir: String) -> Result<ModelsStatus, String> {
-    ocr::download_ppocr_models(&app, &models_dir)
+fn clear_translation_cache() {
+    translator::clear_cache();
+}
+
+#[tauri::command]
+fn reset_config(app: AppHandle, state: tauri::State<AppState>) -> Result<AppConfig, String> {
+    let def = AppConfig::default();
+    {
+        let mut guard = state.config.write();
+        *guard = def.clone();
+    }
+    state.config_gen.fetch_add(1, Ordering::Relaxed);
+    config::save_config(&def).map_err(|e| e.to_string())?;
+    sync_autostart(&app, def.auto_start);
+    tray::update_tray_state(&app, &def.ui_language, def.auto_translate_active, def.overlay_visible);
+    set_overlay_visibility(&app, def.overlay_visible);
+    register_hotkeys(&app, &def);
+    let _ = app.emit("config-updated", def.clone());
+    Ok(def)
+}
+
+#[tauri::command]
+fn check_ppocr_models(models_dir: String, variant: Option<String>) -> ModelsStatus {
+    ocr::check_models(&models_dir, variant.as_deref())
+}
+
+#[tauri::command]
+async fn download_ppocr_models(
+    app: AppHandle,
+    models_dir: String,
+    variant: Option<String>,
+) -> Result<ModelsStatus, String> {
+    ocr::download_ppocr_models(&app, &models_dir, variant.as_deref())
         .await
         .map_err(|e| e.to_string())?;
-    Ok(ocr::check_models(&models_dir))
+    Ok(ocr::check_models(&models_dir, variant.as_deref()))
 }
 
 #[tauri::command]
@@ -112,6 +158,11 @@ fn hide_to_tray(app: AppHandle) {
     }
 }
 
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 fn sync_autostart(app: &AppHandle, enabled: bool) {
     let manager = app.autolaunch();
     if enabled {
@@ -123,16 +174,18 @@ fn sync_autostart(app: &AppHandle, enabled: bool) {
 
 pub fn toggle_overlay_internal(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let (visible, lang, active) = {
+    let (next_state, lang) = {
         let mut cfg = state.config.write();
-        cfg.overlay_visible = !cfg.overlay_visible;
+        let next = !cfg.auto_translate_active;
+        cfg.auto_translate_active = next;
+        cfg.overlay_visible = next;
         let _ = config::save_config(&cfg);
-        (cfg.overlay_visible, cfg.ui_language.clone(), cfg.auto_translate_active)
+        (next, cfg.ui_language.clone())
     };
-    set_overlay_visibility(app, visible);
-    tray::update_tray_state(app, &lang, active, visible);
+    set_overlay_visibility(app, next_state);
+    tray::update_tray_state(app, &lang, next_state, next_state);
     let _ = app.emit("config-updated", state.config.read().clone());
-    visible
+    next_state
 }
 
 fn configure_overlay_window(win: &tauri::WebviewWindow) {
@@ -182,7 +235,11 @@ pub fn open_zone_editor_internal(app: &AppHandle) {
         let _ = main_win.hide();
     }
     if let Some(editor) = app.get_webview_window("zone-editor") {
-        if let Ok(Some(mon)) = editor.current_monitor() {
+        let target_mon = app
+            .get_webview_window("overlay")
+            .and_then(|ov| ov.current_monitor().ok().flatten())
+            .or_else(|| editor.current_monitor().ok().flatten());
+        if let Some(mon) = target_mon {
             let pos = mon.position();
             let size = mon.size();
             let _ = editor.set_position(PhysicalPosition::new(pos.x, pos.y));
@@ -225,6 +282,7 @@ fn register_hotkeys(app: &AppHandle, cfg: &AppConfig) {
         let _ = gs.on_shortcut(hold_key.as_str(), |app, _, event| {
             match event.state {
                 ShortcutState::Pressed => {
+                    let _ = app.emit("overlay-peek", true);
                     set_overlay_visibility(app, true);
                     let handle = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -232,7 +290,9 @@ fn register_hotkeys(app: &AppHandle, cfg: &AppConfig) {
                     });
                 }
                 ShortcutState::Released => {
-                    set_overlay_visibility(app, false);
+                    let _ = app.emit("overlay-peek", false);
+                    let should_stay_visible = app.state::<AppState>().config.read().overlay_visible;
+                    set_overlay_visibility(app, should_stay_visible);
                 }
             }
         });
@@ -260,6 +320,7 @@ pub fn run() {
         ))
         .manage(AppState {
             config: RwLock::new(initial_config.clone()),
+            config_gen: AtomicU64::new(0),
         })
         .setup(move |app| {
             let handle = app.handle();
@@ -284,12 +345,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
                     let state = window.state::<AppState>();
                     if state.config.read().minimize_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                    }
+                } else if window.label() == "zone-editor" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if let Some(main_win) = window.app_handle().get_webview_window("main") {
+                        let _ = main_win.show();
                     }
                 }
             }
@@ -300,12 +367,16 @@ pub fn run() {
             toggle_overlay,
             translate_now,
             test_overlay,
+            preview_zone_style,
+            clear_translation_cache,
+            reset_config,
             check_ppocr_models,
             download_ppocr_models,
             open_zone_editor,
             close_zone_editor,
             test_translation,
             hide_to_tray,
+            quit_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LumaLens");

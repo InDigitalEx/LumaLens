@@ -13,6 +13,10 @@ fn cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub fn clear_cache() {
+    cache().lock().clear();
+}
+
 fn http() -> &'static Client {
     HTTP.get_or_init(|| {
         Client::builder()
@@ -42,9 +46,15 @@ pub async fn translate_text(text: &str, cfg: &AppConfig) -> Result<String> {
         return Ok(String::new());
     }
 
+    let model_tag = match cfg.translator_engine.as_str() {
+        "gemini" => cfg.api_keys.gemini_model.as_str(),
+        "openai" => cfg.api_keys.openai_model.as_str(),
+        "ollama" => cfg.api_keys.ollama_model.as_str(),
+        _ => "",
+    };
     let cache_key = format!(
-        "{}|{}|{}|{}",
-        cfg.translator_engine, cfg.source_lang, cfg.target_lang, trimmed
+        "{}|{}|{}|{}|{}",
+        cfg.translator_engine, model_tag, cfg.source_lang, cfg.target_lang, trimmed
     );
 
     if let Some(hit) = cache().lock().get(&cache_key).cloned() {
@@ -247,10 +257,18 @@ async fn translate_deepl(text: &str, cfg: &AppConfig) -> Result<String> {
         "https://api.deepl.com/v2/translate"
     };
 
-    let body = json!({
+    let dl_target = match cfg.target_lang.as_str() {
+        "en" => "EN-US".to_string(),
+        "zh" => "ZH".to_string(),
+        other => other.to_uppercase(),
+    };
+    let mut body = json!({
         "text": [text],
-        "target_lang": cfg.target_lang.to_uppercase()
+        "target_lang": dl_target
     });
+    if cfg.source_lang != "auto" && !cfg.source_lang.is_empty() {
+        body["source_lang"] = json!(cfg.source_lang.to_uppercase());
+    }
 
     let resp = parse_json_response(
         http()

@@ -5,6 +5,9 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
   AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   BookOpen,
   CheckCircle2,
   Cpu,
@@ -14,6 +17,7 @@ import {
   Globe,
   Keyboard,
   Layers,
+  Loader2,
   Maximize2,
   Minus,
   Play,
@@ -27,6 +31,7 @@ import {
   Trash2,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import {
   AppConfig,
@@ -39,12 +44,23 @@ import {
   UiTheme,
 } from "../types/config";
 import { I18N, TRANSLATION_LANGUAGES, UI_LANGUAGES } from "../i18n/translations";
-import { UI_THEMES, VISUAL_PRESETS } from "../presets/visualPresets";
+import { TEXT_COLOR_PALETTE, UI_THEMES, VISUAL_PRESETS } from "../presets/visualPresets";
+import { ToggleSwitch } from "./ToggleSwitch";
+import { ModelDownloadModal } from "./ModelDownloadModal";
 import { InfoTooltip } from "./InfoTooltip";
 import { OnboardingWizard, TRANSLATOR_INFO } from "./OnboardingWizard";
 import { HotkeyInput } from "./HotkeyInput";
+import { CustomSelect } from "./CustomSelect";
 
 type TabId = "general" | "captureOcr" | "translator" | "zones" | "hotkeys" | "system";
+
+const FONT_FAMILIES = [
+  { label: "Plus Jakarta Sans", value: "'Plus Jakarta Sans', 'Segoe UI', sans-serif" },
+  { label: "JetBrains Mono", value: "'JetBrains Mono', monospace" },
+  { label: "Segoe UI", value: "'Segoe UI', sans-serif" },
+  { label: "Georgia (Serif)", value: "Georgia, serif" },
+  { label: "Impact (Bold)", value: "Impact, sans-serif" },
+];
 
 function MetricBar({
   label,
@@ -148,6 +164,17 @@ const OCR_OPTIONS: {
       "Neural OCR accelerated on any GPU via DirectML. Best accuracy for stylized game fonts, outlines, and noisy scenes.",
     speed: 4,
     lightweight: 3,
+    gameQuality: 4,
+  },
+  {
+    id: "onnx_server",
+    title: "PP-OCRv4 HD (Server DirectML)",
+    descRu:
+      "Тяжеловесная HD-нейросеть (~203 МБ) с максимальной точностью. Лучше всего читает сложные игровые шрифты и мелкий текст.",
+    descEn:
+      "Heavyweight HD neural OCR (~203 MB) for peak accuracy on stylized game fonts and tiny UI text.",
+    speed: 3,
+    lightweight: 2,
     gameQuality: 5,
   },
 ];
@@ -161,10 +188,13 @@ export function SettingsWindow() {
   const [testResult, setTestResult] = useState("");
   const [testing, setTesting] = useState(false);
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatusPayload | null>(null);
-  const [modelsStatus, setModelsStatus] = useState<ModelsStatus | null>(null);
+  const [mobileStatus, setMobileStatus] = useState<ModelsStatus | null>(null);
+  const [serverStatus, setServerStatus] = useState<ModelsStatus | null>(null);
+  const [modalEngine, setModalEngine] = useState<OcrEngine | null>(null);
   const [downloadingModels, setDownloadingModels] = useState(false);
   const [dlProgress, setDlProgress] = useState<ModelDownloadProgress | null>(null);
   const [dlError, setDlError] = useState("");
+  const [cacheCleared, setCacheCleared] = useState(false);
 
   useEffect(() => {
     invoke<AppConfig>("get_config")
@@ -174,8 +204,15 @@ export function SettingsWindow() {
         if (cfg.zones.length > 0) setSelectedZoneId(cfg.zones[0].id);
         invoke<ModelsStatus>("check_ppocr_models", {
           modelsDir: cfg.onnxModelsDir,
+          variant: "mobile",
         })
-          .then(setModelsStatus)
+          .then(setMobileStatus)
+          .catch(() => {});
+        invoke<ModelsStatus>("check_ppocr_models", {
+          modelsDir: cfg.onnxModelsDir,
+          variant: "server",
+        })
+          .then(setServerStatus)
           .catch(() => {});
       })
       .catch(() => {});
@@ -223,7 +260,7 @@ export function SettingsWindow() {
   }
 
   const t = I18N[config.uiLanguage] || I18N.ru;
-  const isRu = config.uiLanguage === "ru" || config.uiLanguage === "uk";
+  const isRu = config.uiLanguage === "ru";
   const theme = UI_THEMES[config.uiTheme] || UI_THEMES.glass;
   const activeZone =
     config.zones.find((z) => z.id === selectedZoneId) || config.zones[0];
@@ -248,14 +285,34 @@ export function SettingsWindow() {
     }
   };
 
-  const handleDownloadModels = async () => {
+  const handleSelectOcr = (eng: OcrEngine) => {
+    if (eng === "onnx_directml" && !mobileStatus?.installed) {
+      setDlError("");
+      setModalEngine("onnx_directml");
+      return;
+    }
+    if (eng === "onnx_server" && !serverStatus?.installed) {
+      setDlError("");
+      setModalEngine("onnx_server");
+      return;
+    }
+    updateAndSave({ ...config, ocrEngine: eng });
+  };
+
+  const handleDownloadModels = async (targetEngine?: OcrEngine) => {
+    const eng = targetEngine || (config.ocrEngine === "onnx_server" ? "onnx_server" : "onnx_directml");
+    const variant = eng === "onnx_server" ? "server" : "mobile";
     setDownloadingModels(true);
     setDlError("");
     try {
       const status = await invoke<ModelsStatus>("download_ppocr_models", {
         modelsDir: config.onnxModelsDir,
+        variant,
       });
-      setModelsStatus(status);
+      if (variant === "server") setServerStatus(status);
+      else setMobileStatus(status);
+      await updateAndSave({ ...config, ocrEngine: eng });
+      setModalEngine(null);
     } catch (err) {
       setDlError(String(err));
     } finally {
@@ -276,6 +333,17 @@ export function SettingsWindow() {
     <div
       className={`w-full h-full flex flex-col rounded-2xl border ${theme.border} ${theme.shell} overflow-hidden`}
     >
+      <ModelDownloadModal
+        open={modalEngine !== null}
+        engine={modalEngine}
+        isRu={isRu}
+        downloading={downloadingModels}
+        progress={dlProgress}
+        error={dlError}
+        onConfirmDownload={() => modalEngine && handleDownloadModels(modalEngine)}
+        onClose={() => setModalEngine(null)}
+      />
+
       {/* Custom Titlebar */}
       <div
         data-tauri-drag-region
@@ -441,7 +509,7 @@ export function SettingsWindow() {
                 onClick={() => setActiveTab("captureOcr")}
                 className="px-2 py-0.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 font-medium transition"
               >
-                {config.ocrEngine === "onnx_directml" ? "PP-OCRv4" : "WinOCR"}
+                {config.ocrEngine === "onnx_server" ? "PP-OCRv4 HD" : config.ocrEngine === "onnx_directml" ? "PP-OCRv4" : "WinOCR"}
               </button>
               <span className="opacity-35">→</span>
               <button
@@ -475,15 +543,7 @@ export function SettingsWindow() {
             </div>
           </div>
 
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.16 }}
-              className="space-y-5"
-            >
+          <div key={activeTab} className="space-y-5">
               {activeTab === "general" && (
                 <>
                   <div className={`${theme.panel} p-5 grid grid-cols-2 gap-4`}>
@@ -491,22 +551,17 @@ export function SettingsWindow() {
                       <label className="block text-xs opacity-70 mb-1.5">
                         {t.general.uiLanguage}
                       </label>
-                      <select
+                      <CustomSelect
+                        theme={config.uiTheme}
                         value={config.uiLanguage}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateAndSave({
                             ...config,
-                            uiLanguage: e.target.value as AppConfig["uiLanguage"],
+                            uiLanguage: val as AppConfig["uiLanguage"],
                           })
                         }
-                        className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs outline-none"
-                      >
-                        {UI_LANGUAGES.map((l) => (
-                          <option key={l.code} value={l.code}>
-                            {l.label}
-                          </option>
-                        ))}
-                      </select>
+                        options={UI_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                      />
                     </div>
 
                     <div>
@@ -541,40 +596,27 @@ export function SettingsWindow() {
                           }
                         />
                       </label>
-                      <select
+                      <CustomSelect
+                        theme={config.uiTheme}
                         value={config.sourceLang}
-                        onChange={(e) =>
-                          updateAndSave({ ...config, sourceLang: e.target.value })
-                        }
-                        className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs outline-none"
-                      >
-                        {TRANSLATION_LANGUAGES.map((l) => (
-                          <option key={l.code} value={l.code}>
-                            {l.label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => updateAndSave({ ...config, sourceLang: val })}
+                        options={TRANSLATION_LANGUAGES.map((l) => ({ value: l.code, label: l.label }))}
+                      />
                     </div>
 
                     <div>
                       <label className="block text-xs opacity-70 mb-1.5">
                         {t.general.targetLang}
                       </label>
-                      <select
+                      <CustomSelect
+                        theme={config.uiTheme}
                         value={config.targetLang}
-                        onChange={(e) =>
-                          updateAndSave({ ...config, targetLang: e.target.value })
-                        }
-                        className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs outline-none"
-                      >
-                        {TRANSLATION_LANGUAGES.filter((l) => l.code !== "auto").map(
-                          (l) => (
-                            <option key={l.code} value={l.code}>
-                              {l.label}
-                            </option>
-                          )
-                        )}
-                      </select>
+                        onChange={(val) => updateAndSave({ ...config, targetLang: val })}
+                        options={TRANSLATION_LANGUAGES.filter((l) => l.code !== "auto").map((l) => ({
+                          value: l.code,
+                          label: l.label,
+                        }))}
+                      />
                     </div>
                   </div>
 
@@ -760,24 +802,41 @@ export function SettingsWindow() {
                         }
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-3 gap-3">
                       {OCR_OPTIONS.map((opt) => {
                         const selected = config.ocrEngine === opt.id;
                         return (
                           <button
                             key={opt.id}
-                            onClick={() =>
-                              updateAndSave({ ...config, ocrEngine: opt.id })
-                            }
+                            onClick={() => handleSelectOcr(opt.id)}
                             className={`p-4 rounded-xl border text-left transition flex flex-col gap-2.5 ${
                               selected
                                 ? "border-cyan-400 bg-cyan-500/15 shadow-[0_0_16px_rgba(0,240,255,0.12)]"
                                 : "border-white/10 bg-black/25 opacity-75 hover:opacity-100"
                             }`}
                           >
-                            <div className="text-xs font-semibold text-white flex items-center gap-2">
-                              <Cpu className="w-3.5 h-3.5 text-cyan-300" />
-                              {opt.title}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                                <Cpu className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                                <span>{opt.title}</span>
+                              </div>
+                              {opt.id !== "windows_ocr" ? (
+                                (opt.id === "onnx_server" ? serverStatus?.installed : mobileStatus?.installed) ? (
+                                  <span className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-semibold shrink-0">
+                                    <CheckCircle2 className="w-2.5 h-2.5" />
+                                    {isRu ? "Готов" : "Ready"}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 font-semibold shrink-0">
+                                    <Download className="w-2.5 h-2.5" />
+                                    {opt.id === "onnx_server" ? "~203 MB" : "~15 MB"}
+                                  </span>
+                                )
+                              ) : (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-white/10 text-slate-300 shrink-0">
+                                  {isRu ? "Встроен" : "Built-in"}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] opacity-70 leading-relaxed flex-1">
                               {isRu ? opt.descRu : opt.descEn}
@@ -805,110 +864,119 @@ export function SettingsWindow() {
                     </div>
 
                     {/* ONNX DirectML Sub-Settings & 1-Click Model Downloader */}
-                    {config.ocrEngine === "onnx_directml" && (
+                    {(config.ocrEngine === "onnx_directml" || config.ocrEngine === "onnx_server") && (
                       <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: "auto" }}
-                        className="mt-2 p-4 rounded-xl bg-black/35 border border-cyan-500/25 space-y-3"
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="mt-3 p-4 rounded-2xl bg-black/40 border border-cyan-500/30 space-y-3.5"
                       >
-                        <div className="grid grid-cols-2 gap-4 items-center">
+                        <div className="flex items-center justify-between gap-3 flex-wrap">
                           <div>
-                            <div className="text-[11px] font-medium text-cyan-200 mb-1.5">
-                              {isRu ? "Ускоритель ONNX" : "ONNX Execution Provider"}
+                            <div className="text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
+                              <Zap className="w-3.5 h-3.5 text-cyan-300" />
+                              {isRu ? "Ускоритель нейросети ONNX" : "ONNX Execution Accelerator"}
                               <InfoTooltip
                                 text={
                                   isRu
-                                    ? "DirectML переносит вычисления нейросети на видеокарту (NVIDIA/AMD/Intel) — распознавание становится в 3–4 раза быстрее."
-                                    : "DirectML runs neural OCR on your GPU for 3-4x faster speed."
+                                    ? "DirectML переносит вычисления нейросети на вашу видеокарту (NVIDIA, AMD или Intel) — распознавание работает в 3–4 раза быстрее."
+                                    : "DirectML runs neural OCR on your GPU (NVIDIA, AMD, or Intel) for 3-4x faster inference."
                                 }
                               />
                             </div>
-                            <div className="flex gap-2">
-                              <button
-                                onClick={() =>
-                                  updateAndSave({ ...config, onnxUseGpu: true })
-                                }
-                                className={`flex-1 py-1.5 rounded-lg text-[11px] font-medium border transition ${
-                                  config.onnxUseGpu
-                                    ? "border-cyan-400 bg-cyan-500/20 text-white"
-                                    : "border-white/10 bg-white/5 opacity-65"
-                                }`}
-                              >
-                                DirectML (GPU)
-                              </button>
-                              <button
-                                onClick={() =>
-                                  updateAndSave({ ...config, onnxUseGpu: false })
-                                }
-                                className={`flex-1 py-1.5 rounded-lg text-[11px] font-medium border transition ${
-                                  !config.onnxUseGpu
-                                    ? "border-cyan-400 bg-cyan-500/20 text-white"
-                                    : "border-white/10 bg-white/5 opacity-65"
-                                }`}
-                              >
-                                CPU
-                              </button>
+                            <div className="text-[11px] opacity-65 mt-0.5">
+                              {isRu
+                                ? "Выберите, где запускать нейросеть: на видеокарте (рекомендуется) или процессоре."
+                                : "Choose whether to run neural OCR on GPU (recommended) or CPU."}
                             </div>
                           </div>
 
-                          <div className="text-[11px] opacity-80 leading-relaxed">
-                            {isRu
-                              ? "Модели скачиваются и хранятся автоматически внутри приложения — ничего искать и распаковывать вручную не нужно."
-                              : "Models are downloaded and managed automatically by LumaLens."}
+                          <div className="flex items-center gap-2 bg-black/40 p-1 rounded-xl border border-white/10">
+                            <button
+                              onClick={() => updateAndSave({ ...config, onnxUseGpu: true })}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                                config.onnxUseGpu
+                                  ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/50 shadow-sm"
+                                  : "opacity-60 hover:opacity-100"
+                              }`}
+                            >
+                              <Zap className="w-3 h-3" />
+                              DirectML (GPU)
+                            </button>
+                            <button
+                              onClick={() => updateAndSave({ ...config, onnxUseGpu: false })}
+                              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold transition ${
+                                !config.onnxUseGpu
+                                  ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/50 shadow-sm"
+                                  : "opacity-60 hover:opacity-100"
+                              }`}
+                            >
+                              <Cpu className="w-3 h-3" />
+                              CPU
+                            </button>
                           </div>
                         </div>
 
-                        <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-4">
-                          <div className="text-[11px]">
-                            {modelsStatus?.installed ? (
+                        <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-4">
+                          <div className="text-[11px] flex-1">
+                            {(config.ocrEngine === "onnx_server" ? serverStatus?.installed : mobileStatus?.installed) ? (
                               <span className="text-emerald-300 flex items-center gap-1.5 font-medium">
-                                <CheckCircle2 className="w-4 h-4" />
-                                {isRu
-                                  ? "Модели PP-OCRv4 установлены и готовы к работе"
-                                  : "PP-OCRv4 models installed and ready"}
+                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                {config.ocrEngine === "onnx_server"
+                                  ? isRu
+                                    ? "Модель PP-OCRv4 HD установлена и готова к работе"
+                                    : "PP-OCRv4 HD model installed and ready"
+                                  : isRu
+                                    ? "Модель PP-OCRv4 Fast установлена и готова к работе"
+                                    : "PP-OCRv4 Fast model installed and ready"}
                               </span>
                             ) : (
                               <span className="text-amber-200/90">
                                 {isRu
-                                  ? "Модели не установлены — нажмите «Скачать», чтобы активировать нейросетевой OCR (~15 МБ)."
-                                  : "Models not installed yet. Click Download (~15 MB) to enable."}
+                                  ? "Модель ещё не загружена — нажмите кнопку справа для установки."
+                                  : "Model not installed yet — click Download on the right."}
                               </span>
                             )}
                             {dlProgress && downloadingModels && (
-                              <div className="mt-1.5">
-                                <div className="text-[10px] text-cyan-300 mb-1">
-                                  {dlProgress.status} ({dlProgress.percent}%)
+                              <div className="mt-2 space-y-1">
+                                <div className="flex items-center justify-between text-[10px] text-cyan-300">
+                                  <span className="flex items-center gap-1">
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                    {dlProgress.status}
+                                  </span>
+                                  <span>{dlProgress.percent}%</span>
                                 </div>
-                                <div className="w-64 h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                <div className="w-full max-w-xs h-1.5 bg-white/10 rounded-full overflow-hidden">
                                   <div
-                                    className="h-full bg-cyan-400 transition-all"
+                                    className="h-full bg-gradient-to-r from-cyan-400 to-violet-400 transition-all"
                                     style={{ width: `${dlProgress.percent}%` }}
                                   />
                                 </div>
                               </div>
                             )}
-                            {dlError && (
-                              <div className="text-red-400 mt-1">{dlError}</div>
-                            )}
+                            {dlError && <div className="text-red-400 mt-1">{dlError}</div>}
                           </div>
 
                           <button
-                            onClick={handleDownloadModels}
+                            onClick={() => handleDownloadModels(config.ocrEngine)}
                             disabled={downloadingModels}
                             className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs shrink-0 ${theme.accentBg}`}
                           >
-                            <Download className="w-3.5 h-3.5" />
+                            {downloadingModels ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Download className="w-3.5 h-3.5" />
+                            )}
                             {downloadingModels
                               ? isRu
                                 ? "Скачивание..."
                                 : "Downloading..."
-                              : modelsStatus?.installed
+                              : (config.ocrEngine === "onnx_server" ? serverStatus?.installed : mobileStatus?.installed)
                                 ? isRu
-                                  ? "Переустановить модели"
-                                  : "Reinstall Models"
+                                  ? "Переустановить"
+                                  : "Reinstall"
                                 : isRu
-                                  ? "Скачать PP-OCRv4"
-                                  : "Download PP-OCRv4"}
+                                  ? "Скачать модель"
+                                  : "Download Model"}
                           </button>
                         </div>
                       </motion.div>
@@ -971,20 +1039,18 @@ export function SettingsWindow() {
                       />
                     </div>
 
-                    <div className="flex items-center gap-2 pt-4">
-                      <input
-                        id="contrastBoost"
-                        type="checkbox"
+                    <div className="flex items-center gap-2.5 pt-4">
+                      <ToggleSwitch
+                        size="sm"
                         checked={config.contrastBoost}
-                        onChange={(e) =>
+                        onChange={(val) =>
                           updateAndSave({
                             ...config,
-                            contrastBoost: e.target.checked,
+                            contrastBoost: val,
                           })
                         }
-                        className="accent-cyan-400 w-4 h-4"
                       />
-                      <label htmlFor="contrastBoost" className="text-xs">
+                      <span className="text-xs">
                         {t.captureOcr.contrastBoost}
                         <InfoTooltip
                           text={
@@ -993,7 +1059,7 @@ export function SettingsWindow() {
                               : "Separates bright subtitle text from noisy game backgrounds."
                           }
                         />
-                      </label>
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1242,45 +1308,46 @@ export function SettingsWindow() {
                 </div>
               )}
 
-              {activeTab === "zones" && (
+              {activeTab === "zones" && (() => {
+                const targetZone = config.fullScreenMode ? config.fullScreenZone : activeZone;
+                const updateTarget = (patch: Partial<TranslationZone>) => {
+                  if (config.fullScreenMode) {
+                    updateAndSave({
+                      ...config,
+                      fullScreenZone: { ...config.fullScreenZone, ...patch },
+                    });
+                  } else {
+                    updateZone(patch);
+                  }
+                };
+                return (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {config.zones.map((z) => (
-                        <button
-                          key={z.id}
-                          onClick={() => setSelectedZoneId(z.id)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
-                            z.id === activeZone.id
-                              ? "border-cyan-400 bg-cyan-500/20 text-white"
-                              : "border-white/10 bg-black/25 opacity-65 hover:opacity-100"
-                          }`}
-                        >
-                          {z.name} {z.enabled ? "●" : "○"}
-                        </button>
-                      ))}
+                  {/* Dedicated Mode Switcher: Separate Zones vs Full Screen */}
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="inline-flex p-1 rounded-xl bg-black/40 border border-white/10 gap-1">
                       <button
-                        onClick={() => {
-                          const newZone: TranslationZone = {
-                            id: `zone-${Date.now()}`,
-                            name: `Zone ${config.zones.length + 1}`,
-                            enabled: true,
-                            fullScreen: false,
-                            captureRect: { x: 200, y: 200, width: 500, height: 120 },
-                            outputMode: "separate",
-                            outputRect: { x: 200, y: 80, width: 500, height: 110 },
-                            visual: { ...VISUAL_PRESETS[0].style },
-                          };
-                          updateAndSave({
-                            ...config,
-                            zones: [...config.zones, newZone],
-                          });
-                          setSelectedZoneId(newZone.id);
-                        }}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs"
+                        type="button"
+                        onClick={() => updateAndSave({ ...config, fullScreenMode: false })}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                          !config.fullScreenMode
+                            ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/50"
+                            : "text-slate-300 hover:text-white"
+                        }`}
                       >
-                        <Plus className="w-3.5 h-3.5" />
-                        {t.zones.addZone}
+                        <Layers className="w-3.5 h-3.5" />
+                        {isRu ? "Отдельные зоны" : "Separate Zones"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateAndSave({ ...config, fullScreenMode: true })}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                          config.fullScreenMode
+                            ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/50 shadow-[0_0_12px_rgba(0,240,255,0.2)]"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        {isRu ? "Весь экран" : "Full Screen"}
                       </button>
                     </div>
 
@@ -1292,179 +1359,372 @@ export function SettingsWindow() {
                     </button>
                   </div>
 
-                  {config.zones.filter((z) => z.enabled).length === 0 && (
-                    <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-between gap-3 text-xs text-amber-200">
-                      <div className="flex items-center gap-2.5">
-                        <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
-                        <span>
-                          {isRu
-                            ? "Внимание: у вас нет активных зон перевода. Создайте или включите хотя бы одну зону."
-                            : "Warning: You have no active translation zones. Create or enable at least one zone."}
-                        </span>
+                  {/* Regular Zone Pills (only when NOT in Full Screen Mode) */}
+                  {!config.fullScreenMode && (
+                    <>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {config.zones.map((z) => (
+                          <button
+                            key={z.id}
+                            onClick={() => setSelectedZoneId(z.id)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                              z.id === activeZone?.id
+                                ? "border-cyan-400 bg-cyan-500/20 text-white"
+                                : "border-white/10 bg-black/25 opacity-65 hover:opacity-100"
+                            }`}
+                          >
+                            {z.name} {z.enabled ? "●" : "○"}
+                          </button>
+                        ))}
+                        <button
+                          onClick={() => {
+                            const newZone: TranslationZone = {
+                              id: `zone-${Date.now()}`,
+                              name: `Zone ${config.zones.length + 1}`,
+                              enabled: true,
+                              fullScreen: false,
+                              preserveLayout: true,
+                              adaptiveFontSize: true,
+                              captureRect: { x: 200, y: 200, width: 500, height: 120 },
+                              outputMode: "separate",
+                              outputRect: { x: 200, y: 80, width: 500, height: 110 },
+                              visual: { ...VISUAL_PRESETS[0].style },
+                            };
+                            updateAndSave({
+                              ...config,
+                              zones: [...config.zones, newZone],
+                            });
+                            setSelectedZoneId(newZone.id);
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          {t.zones.addZone}
+                        </button>
                       </div>
-                    </div>
+
+                      {config.zones.filter((z) => z.enabled).length === 0 && (
+                        <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-between gap-3 text-xs text-amber-200">
+                          <div className="flex items-center gap-2.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                            <span>
+                              {isRu
+                                ? "Внимание: у вас нет активных зон перевода. Создайте или включите хотя бы одну зону."
+                                : "Warning: You have no active translation zones. Create or enable at least one zone."}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
 
-                  {activeZone && (
+                  {targetZone && (
                   <div className={`${theme.panel} p-5 space-y-4`}>
                     <div className="grid grid-cols-3 gap-4">
                       <div>
-                        <label className="block text-xs opacity-70 mb-1">{isRu ? "Зона" : "Zone"}</label>
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            value={activeZone.name}
-                            onChange={(e) => updateZone({ name: e.target.value })}
-                            className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs"
-                          />
-                          <input
-                            type="checkbox"
-                            checked={activeZone.enabled}
-                            onChange={(e) => updateZone({ enabled: e.target.checked })}
-                            className="accent-cyan-400 w-4 h-4"
-                          />
-                          <button
-                            onClick={() => {
-                              const nextZones = config.zones.filter((z) => z.id !== activeZone.id);
-                              updateAndSave({ ...config, zones: nextZones });
-                              setSelectedZoneId(nextZones[0]?.id || "");
-                            }}
-                            title={isRu ? "Удалить зону" : "Delete zone"}
-                            className="p-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        {config.fullScreenMode ? (
+                          <div className="h-full flex flex-col justify-center">
+                            <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                              <Maximize2 className="w-3.5 h-3.5" />
+                              {isRu ? "Режим: Весь экран" : "Full Screen Mode"}
+                            </div>
+                            <div className="text-[11px] opacity-65 mt-0.5">
+                              {isRu ? "Отдельные зоны временно отключены" : "Separate zones paused"}
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <label className="block text-xs opacity-70 mb-1">{isRu ? "Зона" : "Zone"}</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={targetZone.name}
+                                onChange={(e) => updateTarget({ name: e.target.value })}
+                                className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs"
+                              />
+                              <ToggleSwitch
+                                size="sm"
+                                checked={targetZone.enabled}
+                                onChange={(val) => updateTarget({ enabled: val })}
+                              />
+                              <button
+                                onClick={() => {
+                                  const nextZones = config.zones.filter((z) => z.id !== targetZone.id);
+                                  updateAndSave({ ...config, zones: nextZones });
+                                  setSelectedZoneId(nextZones[0]?.id || "");
+                                }}
+                                title={isRu ? "Удалить зону" : "Delete zone"}
+                                className="p-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/30 text-red-300 transition"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
 
                       <div>
                         <label className="block text-xs opacity-70 mb-1">
                           {t.zones.outputMode}
                         </label>
-                        <select
-                          value={activeZone.outputMode}
-                          onChange={(e) =>
-                            updateZone({
-                              outputMode: e.target.value as TranslationZone["outputMode"],
+                        <CustomSelect
+                          theme={config.uiTheme}
+                          size="sm"
+                          value={targetZone.outputMode}
+                          onChange={(val) =>
+                            updateTarget({
+                              outputMode: val as TranslationZone["outputMode"],
                             })
                           }
-                          className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs"
-                        >
-                          <option value="separate">{t.zones.modeSeparate}</option>
-                          <option value="in_place">{t.zones.modeInPlace}</option>
-                        </select>
+                          options={[
+                            { value: "separate", label: t.zones.modeSeparate },
+                            { value: "in_place", label: t.zones.modeInPlace },
+                          ]}
+                        />
                       </div>
 
                       <div>
                         <label className="block text-xs opacity-70 mb-1">
                           {t.zones.visualPreset}
                         </label>
-                        <select
-                          value={activeZone.visual.presetId}
-                          onChange={(e) => {
-                            const found = VISUAL_PRESETS.find(
-                              (p) => p.id === e.target.value
-                            );
-                            if (found) updateZone({ visual: { ...found.style } });
+                        <CustomSelect
+                          theme={config.uiTheme}
+                          size="sm"
+                          value={targetZone.visual.presetId}
+                          onChange={(val) => {
+                            const found = VISUAL_PRESETS.find((p) => p.id === val);
+                            if (found) updateTarget({ visual: { ...found.style } });
                           }}
-                          className="w-full bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs"
-                        >
-                          {VISUAL_PRESETS.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.label}
-                            </option>
-                          ))}
-                        </select>
+                          options={VISUAL_PRESETS.map((p) => ({ value: p.id, label: p.label }))}
+                        />
                       </div>
                     </div>
 
-                    {/* Full Screen Mode & Auto-Hide */}
-                    <div className="flex items-center justify-between gap-4 py-2 px-3 rounded-xl bg-black/30 border border-white/10">
-                      <label className="flex items-center gap-2 text-xs cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={activeZone.fullScreen}
-                          onChange={(e) =>
-                            updateZone({ fullScreen: e.target.checked })
-                          }
-                          className="accent-cyan-400 w-4 h-4"
+                    {/* Spatial Layout, Adaptive Font Size & Instant Text */}
+                    <div className="grid grid-cols-3 gap-3 py-2.5 px-3 rounded-xl bg-black/30 border border-white/10 text-xs">
+                      <div className="flex items-center gap-2">
+                        <ToggleSwitch
+                          size="sm"
+                          checked={targetZone.preserveLayout}
+                          onChange={(val) => updateTarget({ preserveLayout: val })}
                         />
-                        <Maximize2 className="w-3.5 h-3.5 text-cyan-300" />
                         <span>
-                          {isRu
-                            ? "Режим перевода всего экрана"
-                            : "Full-Screen Capture Mode"}
+                          {isRu ? "На своих местах" : "Spatial Layout"}
+                          <InfoTooltip
+                            text={
+                              isRu
+                                ? "Выводит каждый переведённый блок в том же месте зоны, где он был найден (вкл. по умолчанию)."
+                                : "Places each translated text block at its original relative position inside the zone."
+                            }
+                          />
                         </span>
-                        <InfoTooltip
-                          text={
-                            isRu
-                              ? "Захватывает весь экран целиком и переводит весь найденный текст в выбранную область вывода."
-                              : "Captures the entire monitor and outputs translated text to your output zone."
-                          }
-                        />
-                      </label>
+                      </div>
 
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="opacity-70">
-                          {isRu ? "Автоскрытие:" : "Auto-hide:"}{" "}
-                          {config.autoHideSeconds === 0
-                            ? isRu
-                              ? "Выкл"
-                              : "Off"
-                            : `${config.autoHideSeconds}s`}
+                      <div className="flex items-center gap-2">
+                        <ToggleSwitch
+                          size="sm"
+                          checked={targetZone.adaptiveFontSize ?? true}
+                          onChange={(val) => updateTarget({ adaptiveFontSize: val })}
+                        />
+                        <span>
+                          {isRu ? "Авто-размер" : "Adaptive Font"}
+                          <InfoTooltip
+                            text={
+                              isRu
+                                ? "Автоматически подстраивает размер шрифта перевода под высоту исходного текста (вкл. по умолчанию)."
+                                : "Automatically scales translated font size to match the original text height."
+                            }
+                          />
                         </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={20}
-                          value={config.autoHideSeconds}
-                          onChange={(e) =>
-                            updateAndSave({
-                              ...config,
-                              autoHideSeconds: Number(e.target.value),
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <ToggleSwitch
+                          size="sm"
+                          checked={targetZone.visual.animation === "none"}
+                          onChange={(noAnim) =>
+                            updateTarget({
+                              visual: {
+                                ...targetZone.visual,
+                                animation: noAnim ? "none" : "fade",
+                              },
                             })
                           }
-                          className="w-28 accent-cyan-400"
                         />
+                        <span>{isRu ? "Без анимации" : "Instant Switch"}</span>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-4">
+                    {/* Curated Color Swatches + On-Screen Zone Preview */}
+                    <div className="flex items-center justify-between gap-4 py-2 px-3 rounded-xl bg-black/25 border border-white/10">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs opacity-70 mr-1">
+                          {isRu ? "Цвет текста:" : "Text color:"}
+                        </span>
+                        {TEXT_COLOR_PALETTE.map((c) => (
+                          <button
+                            key={c.hex}
+                            type="button"
+                            title={isRu ? c.labelRu : c.labelEn}
+                            onClick={() => {
+                              updateTarget({
+                                visual: { ...targetZone.visual, textColor: c.hex },
+                              });
+                              invoke("preview_zone_style", {
+                                zoneId: targetZone.id,
+                                sampleText: t.zones.previewText,
+                              }).catch(() => {});
+                            }}
+                            style={{ backgroundColor: c.hex }}
+                            className={`w-5 h-5 rounded-full border-2 transition ${
+                              targetZone.visual.textColor.toLowerCase() === c.hex.toLowerCase()
+                                ? "border-cyan-400 scale-115 shadow-[0_0_8px_rgba(0,240,255,0.65)]"
+                                : "border-white/25 hover:scale-105"
+                            }`}
+                          />
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          invoke("preview_zone_style", {
+                            zoneId: targetZone.id,
+                            sampleText: t.zones.previewText,
+                          }).catch(() => {})
+                        }
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-[11px] font-medium text-cyan-200 shrink-0 transition"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        {isRu ? "Показать в зоне" : "Preview in Zone"}
+                      </button>
+                    </div>
+
+                    {/* Font Family, Weight & Alignment */}
+                    <div className="grid grid-cols-3 gap-4">
                       <div>
                         <label className="block text-xs opacity-70 mb-1">
-                          {t.zones.fontSize}: {activeZone.visual.fontSize}px
+                          {isRu ? "Шрифт" : "Font Family"}
+                        </label>
+                        <CustomSelect
+                          theme={config.uiTheme}
+                          size="sm"
+                          value={targetZone.visual.fontFamily}
+                          onChange={(val) =>
+                            updateTarget({
+                              visual: { ...targetZone.visual, fontFamily: val },
+                            })
+                          }
+                          options={FONT_FAMILIES.map((f) => ({ value: f.value, label: f.label }))}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs opacity-70 mb-1">
+                          {isRu ? "Насыщенность" : "Font Weight"}
+                        </label>
+                        <div className="grid grid-cols-4 gap-1">
+                          {[400, 600, 700, 800].map((w) => (
+                            <button
+                              key={w}
+                              type="button"
+                              onClick={() =>
+                                updateTarget({
+                                  visual: { ...targetZone.visual, fontWeight: w },
+                                })
+                              }
+                              className={`py-1.5 rounded-lg text-[11px] font-medium border transition ${
+                                targetZone.visual.fontWeight === w
+                                  ? "border-cyan-400 bg-cyan-500/20 text-white"
+                                  : "border-white/10 bg-black/25 opacity-70 hover:opacity-100"
+                              }`}
+                            >
+                              {w}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className={targetZone.preserveLayout ? "opacity-40 pointer-events-none" : ""}>
+                        <label className="block text-xs opacity-70 mb-1">
+                          {isRu ? "Выравнивание" : "Alignment"}
+                        </label>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(["left", "center", "right"] as const).map((align) => (
+                            <button
+                              key={align}
+                              type="button"
+                              disabled={targetZone.preserveLayout}
+                              onClick={() =>
+                                updateTarget({
+                                  visual: { ...targetZone.visual, textAlign: align },
+                                })
+                              }
+                              className={`py-1.5 rounded-lg flex items-center justify-center border transition ${
+                                targetZone.visual.textAlign === align
+                                  ? "border-cyan-400 bg-cyan-500/20 text-white"
+                                  : "border-white/10 bg-black/25 opacity-70 hover:opacity-100"
+                              }`}
+                            >
+                              {align === "left" ? (
+                                <AlignLeft className="w-3.5 h-3.5" />
+                              ) : align === "center" ? (
+                                <AlignCenter className="w-3.5 h-3.5" />
+                              ) : (
+                                <AlignRight className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-4">
+                      <div
+                        className={
+                          targetZone.preserveLayout && (targetZone.adaptiveFontSize ?? true)
+                            ? "opacity-40 pointer-events-none"
+                            : ""
+                        }
+                      >
+                        <label className="block text-xs opacity-70 mb-1">
+                          {t.zones.fontSize}:{" "}
+                          {targetZone.preserveLayout && (targetZone.adaptiveFontSize ?? true)
+                            ? isRu ? "Авто" : "Auto"
+                            : `${targetZone.visual.fontSize}px`}
                         </label>
                         <input
                           type="range"
                           min={12}
                           max={42}
-                          value={activeZone.visual.fontSize}
+                          disabled={targetZone.preserveLayout && (targetZone.adaptiveFontSize ?? true)}
+                          value={targetZone.visual.fontSize}
                           onChange={(e) =>
-                            updateZone({
+                            updateTarget({
                               visual: {
-                                ...activeZone.visual,
+                                ...targetZone.visual,
                                 fontSize: Number(e.target.value),
                               },
                             })
                           }
-                          className="w-full accent-cyan-400"
+                          className="w-full accent-cyan-400 disabled:cursor-not-allowed"
                         />
                       </div>
 
                       <div>
                         <label className="block text-xs opacity-70 mb-1">
-                          {t.zones.outlineWidth}: {activeZone.visual.outlineWidth}px
+                          {t.zones.outlineWidth}: {targetZone.visual.outlineWidth}px
                         </label>
                         <input
                           type="range"
                           min={0}
                           max={4}
                           step={0.2}
-                          value={activeZone.visual.outlineWidth}
+                          value={targetZone.visual.outlineWidth}
                           onChange={(e) =>
-                            updateZone({
+                            updateTarget({
                               visual: {
-                                ...activeZone.visual,
+                                ...targetZone.visual,
                                 outlineWidth: Number(e.target.value),
                               },
                             })
@@ -1475,19 +1735,41 @@ export function SettingsWindow() {
 
                       <div>
                         <label className="block text-xs opacity-70 mb-1">
+                          {isRu ? "Тень" : "Shadow"}: {targetZone.visual.shadowBlur}px
+                        </label>
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          step={1}
+                          value={targetZone.visual.shadowBlur}
+                          onChange={(e) =>
+                            updateTarget({
+                              visual: {
+                                ...targetZone.visual,
+                                shadowBlur: Number(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-cyan-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs opacity-70 mb-1">
                           {t.zones.glowIntensity}:{" "}
-                          {Math.round(activeZone.visual.glowIntensity * 100)}%
+                          {Math.round(targetZone.visual.glowIntensity * 100)}%
                         </label>
                         <input
                           type="range"
                           min={0}
                           max={1}
                           step={0.05}
-                          value={activeZone.visual.glowIntensity}
+                          value={targetZone.visual.glowIntensity}
                           onChange={(e) =>
-                            updateZone({
+                            updateTarget({
                               visual: {
-                                ...activeZone.visual,
+                                ...targetZone.visual,
                                 glowIntensity: Number(e.target.value),
                               },
                             })
@@ -1499,19 +1781,41 @@ export function SettingsWindow() {
                       <div>
                         <label className="block text-xs opacity-70 mb-1">
                           {t.zones.backdropOpacity}:{" "}
-                          {Math.round(activeZone.visual.backdropOpacity * 100)}%
+                          {Math.round(targetZone.visual.backdropOpacity * 100)}%
                         </label>
                         <input
                           type="range"
                           min={0}
                           max={0.85}
                           step={0.05}
-                          value={activeZone.visual.backdropOpacity}
+                          value={targetZone.visual.backdropOpacity}
                           onChange={(e) =>
-                            updateZone({
+                            updateTarget({
                               visual: {
-                                ...activeZone.visual,
+                                ...targetZone.visual,
                                 backdropOpacity: Number(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full accent-cyan-400"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs opacity-70 mb-1">
+                          {isRu ? "Скругление фона" : "Corner Radius"}: {targetZone.visual.borderRadius}px
+                        </label>
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          step={1}
+                          value={targetZone.visual.borderRadius}
+                          onChange={(e) =>
+                            updateTarget({
+                              visual: {
+                                ...targetZone.visual,
+                                borderRadius: Number(e.target.value),
                               },
                             })
                           }
@@ -1524,24 +1828,30 @@ export function SettingsWindow() {
                     <div className="relative h-28 rounded-xl overflow-hidden bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950 flex items-center justify-center px-6 border border-white/10">
                       <div
                         style={{
+                          width: "100%",
                           padding:
-                            activeZone.visual.backdropOpacity > 0 ? "8px 14px" : "2px 4px",
-                          borderRadius: activeZone.visual.borderRadius,
+                            targetZone.visual.backdropOpacity > 0 ? "8px 14px" : "2px 4px",
+                          borderRadius: targetZone.visual.borderRadius,
                           backgroundColor:
-                            activeZone.visual.backdropOpacity > 0
-                              ? `rgba(8, 11, 18, ${activeZone.visual.backdropOpacity})`
+                            targetZone.visual.backdropOpacity > 0
+                              ? `rgba(8, 11, 18, ${targetZone.visual.backdropOpacity})`
                               : "transparent",
-                          fontFamily: activeZone.visual.fontFamily,
-                          fontSize: `${activeZone.visual.fontSize}px`,
-                          fontWeight: activeZone.visual.fontWeight,
-                          color: activeZone.visual.textColor,
-                          textAlign: activeZone.visual.textAlign,
+                          fontFamily: targetZone.visual.fontFamily,
+                          fontSize: `${targetZone.visual.fontSize}px`,
+                          fontWeight: targetZone.visual.fontWeight,
+                          color: targetZone.visual.textColor,
+                          textAlign: targetZone.visual.textAlign,
                           WebkitTextStroke:
-                            activeZone.visual.outlineWidth > 0
-                              ? `${activeZone.visual.outlineWidth}px ${activeZone.visual.outlineColor}`
+                            targetZone.visual.outlineWidth > 0
+                              ? `${targetZone.visual.outlineWidth}px ${targetZone.visual.outlineColor}`
                               : undefined,
                           paintOrder: "stroke fill",
-                          textShadow: `0 2px ${activeZone.visual.shadowBlur}px rgba(0,0,0,0.9)`,
+                          textShadow:
+                            targetZone.visual.glowIntensity > 0
+                              ? `0 2px ${targetZone.visual.shadowBlur}px rgba(0,0,0,0.9), 0 0 ${Math.round(
+                                  18 * targetZone.visual.glowIntensity
+                                )}px ${targetZone.visual.glowColor}`
+                              : `0 2px ${targetZone.visual.shadowBlur}px rgba(0,0,0,0.9)`,
                         }}
                       >
                         {t.zones.previewText}
@@ -1550,7 +1860,8 @@ export function SettingsWindow() {
                   </div>
                 )}
                 </div>
-              )}
+                );
+              })()}
 
               {activeTab === "hotkeys" && (
                 <div className={`${theme.panel} p-5 space-y-4`}>
@@ -1592,8 +1903,8 @@ export function SettingsWindow() {
                         defaultVal: "Alt+Shift+O",
                         label: t.hotkeys.toggleOverlay,
                         hint: isRu
-                          ? "Быстро скрывает или показывает перевод поверх игры."
-                          : "Quickly hides or shows the overlay.",
+                          ? "Включает и выключает перевод и оверлей одновременно."
+                          : "Turns translation and overlay on or off together.",
                       },
                       {
                         key: "translateOnce" as const,
@@ -1656,85 +1967,107 @@ export function SettingsWindow() {
 
               {activeTab === "system" && (
                 <div className="space-y-4">
-                  <div className={`${theme.panel} p-5 space-y-4`}>
+                  <div className={`${theme.panel} p-5 space-y-3`}>
                     <div className="text-xs font-semibold opacity-90 flex items-center gap-1.5">
                       <Settings2 className="w-4 h-4 text-cyan-300" />
                       {isRu ? "Поведение окна и системный трей" : "Window & System Tray"}
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3">
-                      <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs cursor-pointer">
+                    <div className="grid grid-cols-1 gap-2.5">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs">
                         <span>{t.general.minimizeToTray}</span>
-                        <input
-                          type="checkbox"
+                        <ToggleSwitch
                           checked={config.minimizeToTray}
-                          onChange={(e) =>
-                            updateAndSave({
-                              ...config,
-                              minimizeToTray: e.target.checked,
-                            })
-                          }
-                          className="accent-cyan-400 w-4 h-4"
+                          onChange={(val) => updateAndSave({ ...config, minimizeToTray: val })}
                         />
-                      </label>
+                      </div>
 
-                      <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs cursor-pointer">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs">
                         <span>{t.general.startMinimized}</span>
-                        <input
-                          type="checkbox"
+                        <ToggleSwitch
                           checked={config.startMinimized}
-                          onChange={(e) =>
-                            updateAndSave({
-                              ...config,
-                              startMinimized: e.target.checked,
-                            })
-                          }
-                          className="accent-cyan-400 w-4 h-4"
+                          onChange={(val) => updateAndSave({ ...config, startMinimized: val })}
                         />
-                      </label>
+                      </div>
 
-                      <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs cursor-pointer">
+                      <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs">
                         <span>
                           {isRu ? "Запускать вместе с Windows" : "Launch on Windows startup"}
                         </span>
-                        <input
-                          type="checkbox"
+                        <ToggleSwitch
                           checked={config.autoStart}
-                          onChange={(e) =>
-                            updateAndSave({
-                              ...config,
-                              autoStart: e.target.checked,
-                            })
-                          }
-                          className="accent-cyan-400 w-4 h-4"
+                          onChange={(val) => updateAndSave({ ...config, autoStart: val })}
                         />
-                      </label>
+                      </div>
                     </div>
                   </div>
 
-                  <div className={`${theme.panel} p-5 flex items-center justify-between gap-4`}>
+                  {/* Performance & Maintenance */}
+                  <div className={`${theme.panel} p-5 space-y-4`}>
                     <div>
-                      <div className="text-xs font-semibold">
-                        {isRu ? "Мастер первоначальной настройки" : "Initial Setup Wizard"}
-                      </div>
-                      <div className="text-[11px] opacity-65 mt-0.5">
+                      <label className="block text-xs font-semibold mb-1">
                         {isRu
-                          ? "Пройдите пошаговую настройку языка, OCR, переводчика и горячих клавиш заново."
-                          : "Re-run the guided setup for language, OCR, translator, and hotkeys."}
+                          ? `Экономия ЦП (порог изменения кадра): ${(config.diffThreshold * 100).toFixed(1)}%`
+                          : `CPU Saver (Frame Diff Threshold): ${(config.diffThreshold * 100).toFixed(1)}%`}
+                        <InfoTooltip
+                          text={
+                            isRu
+                              ? "Если картинка в зоне изменилась меньше этого порога, OCR не запускается. 2–3% идеально экономят ресурсы."
+                              : "Skips OCR when pixels inside the zone change less than this threshold."
+                          }
+                        />
+                      </label>
+                      <input
+                        type="range"
+                        min={0.005}
+                        max={0.1}
+                        step={0.005}
+                        value={config.diffThreshold}
+                        onChange={(e) =>
+                          updateAndSave({ ...config, diffThreshold: Number(e.target.value) })
+                        }
+                        className="w-full accent-cyan-400"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/10 flex-wrap">
+                      <button
+                        onClick={async () => {
+                          await invoke("clear_translation_cache").catch(() => {});
+                          setCacheCleared(true);
+                          setTimeout(() => setCacheCleared(false), 2000);
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs transition"
+                      >
+                        {cacheCleared
+                          ? isRu ? "Кэш очищен!" : "Cache Cleared!"
+                          : isRu ? "Очистить кэш перевода" : "Clear Translation Cache"}
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={async () => {
+                            const def = await invoke<AppConfig>("reset_config").catch(() => null);
+                            if (def) setConfig(def);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-400/30 text-xs text-red-200 transition"
+                        >
+                          {isRu ? "Сбросить настройки" : "Reset All Settings"}
+                        </button>
+
+                        <button
+                          onClick={() => setShowWizard(true)}
+                          className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs shrink-0 ${theme.accentBg}`}
+                        >
+                          <Wand2 className="w-3.5 h-3.5" />
+                          {isRu ? "Запустить мастер" : "Run Wizard"}
+                        </button>
                       </div>
                     </div>
-                    <button
-                      onClick={() => setShowWizard(true)}
-                      className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs shrink-0 ${theme.accentBg}`}
-                    >
-                      <Wand2 className="w-3.5 h-3.5" />
-                      {isRu ? "Запустить мастер" : "Run Wizard"}
-                    </button>
                   </div>
                 </div>
               )}
-            </motion.div>
-          </AnimatePresence>
+          </div>
         </main>
       </div>
     </div>

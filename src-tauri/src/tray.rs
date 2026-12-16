@@ -1,7 +1,7 @@
 use crate::AppState;
 use tauri::{
     image::Image,
-    menu::{Menu, MenuItem},
+    menu::{IconMenuItem, Menu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager,
 };
@@ -23,33 +23,12 @@ fn labels_for(lang: &str) -> TrayLabels {
             settings: "Настройки",
             quit: "Выйти из LumaLens",
         },
-        "uk" => TrayLabels {
-            auto_on: "Автопереклад: УВІМК",
-            auto_off: "Автопереклад: ВИМК",
-            zone_editor: "Редактор зон",
-            settings: "Налаштування",
-            quit: "Вийти з LumaLens",
-        },
         "de" => TrayLabels {
             auto_on: "Auto-Übersetzung: EIN",
             auto_off: "Auto-Übersetzung: AUS",
             zone_editor: "Zonen-Editor",
             settings: "Einstellungen",
             quit: "LumaLens beenden",
-        },
-        "ja" => TrayLabels {
-            auto_on: "自動翻訳: オン",
-            auto_off: "自動翻訳: オフ",
-            zone_editor: "ゾーン編集",
-            settings: "設定",
-            quit: "LumaLens を終了",
-        },
-        "zh" => TrayLabels {
-            auto_on: "实时翻译: 开启",
-            auto_off: "实时翻译: 关闭",
-            zone_editor: "区域编辑器",
-            settings: "设置",
-            quit: "退出 LumaLens",
         },
         _ => TrayLabels {
             auto_on: "Auto-Translate: ON",
@@ -68,16 +47,43 @@ fn build_tray_menu(
     _overlay_visible: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let l = labels_for(lang);
-    let toggle_auto = MenuItem::with_id(
+    let icon_power = Image::from_bytes(include_bytes!("../icons/tray-menu-power.png")).ok();
+    let icon_zones = Image::from_bytes(include_bytes!("../icons/tray-menu-zones.png")).ok();
+    let icon_settings = Image::from_bytes(include_bytes!("../icons/tray-menu-settings.png")).ok();
+    let icon_quit = Image::from_bytes(include_bytes!("../icons/tray-menu-quit.png")).ok();
+
+    let toggle_auto = IconMenuItem::with_id(
         app,
         "toggle_auto",
         if auto_active { l.auto_on } else { l.auto_off },
         true,
+        icon_power,
         None::<&str>,
     )?;
-    let zone_editor = MenuItem::with_id(app, "zone_editor", l.zone_editor, true, None::<&str>)?;
-    let open_settings = MenuItem::with_id(app, "open_settings", l.settings, true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
+    let zone_editor = IconMenuItem::with_id(
+        app,
+        "zone_editor",
+        l.zone_editor,
+        true,
+        icon_zones,
+        None::<&str>,
+    )?;
+    let open_settings = IconMenuItem::with_id(
+        app,
+        "open_settings",
+        l.settings,
+        true,
+        icon_settings,
+        None::<&str>,
+    )?;
+    let quit = IconMenuItem::with_id(
+        app,
+        "quit",
+        l.quit,
+        true,
+        icon_quit,
+        None::<&str>,
+    )?;
 
     Menu::with_items(
         app,

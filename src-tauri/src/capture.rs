@@ -148,7 +148,7 @@ pub fn preprocess_for_ocr(img: RgbaImage, upscale_factor: f32, contrast_boost: b
     let orig_h = dyn_img.height().max(1);
 
     // Ensure tiny regions are upscaled enough for crisp character recognition
-    let min_scale = if orig_h < 40 { 2.0 } else { 1.0 };
+    let min_scale = if orig_h < 80 { 2.0 } else { 1.0 };
     let mut target_scale = upscale_factor.max(min_scale);
 
     // Clamp max dimension to 2400px so WinRT OcrEngine::MaxImageDimension is never exceeded
@@ -161,7 +161,7 @@ pub fn preprocess_for_ocr(img: RgbaImage, upscale_factor: f32, contrast_boost: b
     if (target_scale - 1.0).abs() > 0.05 {
         let nw = ((orig_w as f32) * target_scale).round() as u32;
         let nh = ((orig_h as f32) * target_scale).round() as u32;
-        dyn_img = dyn_img.resize_exact(nw.max(1), nh.max(1), FilterType::CatmullRom);
+        dyn_img = dyn_img.resize_exact(nw.max(1), nh.max(1), FilterType::Lanczos3);
     }
 
     let mut rgba = dyn_img.to_rgba8();
@@ -170,7 +170,7 @@ pub fn preprocess_for_ocr(img: RgbaImage, upscale_factor: f32, contrast_boost: b
         for px in rgba.chunks_exact_mut(4) {
             for c in 0..3 {
                 let v = px[c] as f32 / 255.0;
-                let stretched = ((v - 0.5) * 1.35 + 0.5).clamp(0.0, 1.0);
+                let stretched = ((v - 0.5) * 1.22 + 0.5).clamp(0.0, 1.0);
                 px[c] = (stretched * 255.0).round() as u8;
             }
             px[3] = 255;

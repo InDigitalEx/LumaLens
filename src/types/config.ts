@@ -1,7 +1,7 @@
-export type UiLanguage = "ru" | "en" | "uk" | "de" | "ja" | "zh";
+export type UiLanguage = "ru" | "en" | "de";
 export type UiTheme = "glass" | "cyber" | "fluent";
 export type CaptureMethod = "dxgi" | "wgc" | "gdi";
-export type OcrEngine = "windows_ocr" | "onnx_directml";
+export type OcrEngine = "windows_ocr" | "onnx_directml" | "onnx_server";
 export type TranslatorEngine =
   | "google_free"
   | "google_cloud"
@@ -42,6 +42,8 @@ export interface TranslationZone {
   name: string;
   enabled: boolean;
   fullScreen: boolean;
+  preserveLayout: boolean;
+  adaptiveFontSize: boolean;
   captureRect: Rect;
   outputMode: OutputMode;
   outputRect: Rect;
@@ -92,12 +94,23 @@ export interface AppConfig {
   hotkeys: HotkeyConfig;
   apiKeys: ApiKeysConfig;
   zones: TranslationZone[];
+  fullScreenMode: boolean;
+  fullScreenZone: TranslationZone;
+}
+
+export interface TranslatedBlock {
+  text: string;
+  xNorm: number;
+  yNorm: number;
+  wNorm: number;
+  hNorm: number;
 }
 
 export interface ZoneTranslationPayload {
   zoneId: string;
   originalText: string;
   translatedText: string;
+  blocks?: TranslatedBlock[];
   latencyMs: number;
 }
 

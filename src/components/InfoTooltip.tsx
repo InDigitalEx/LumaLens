@@ -15,10 +15,17 @@ export function InfoTooltip({ text }: { text: string }) {
   const handleEnter = () => {
     if (ref.current) {
       const r = ref.current.getBoundingClientRect();
-      const flip = r.top < 140;
-      const clampedLeft = Math.min(Math.max(r.left + r.width / 2, 145), window.innerWidth - 145);
+      const flip = r.top < 150;
+      const halfWidth = 136; // w-64 (256px) + safe margin
+      const clampedLeft = Math.min(
+        Math.max(r.left + r.width / 2, halfWidth),
+        window.innerWidth - halfWidth
+      );
+      const safeTop = flip
+        ? Math.min(r.bottom + 8, window.innerHeight - 130)
+        : Math.max(r.top - 8, 120);
       setCoords({
-        top: flip ? r.bottom + 8 : r.top - 8,
+        top: safeTop,
         left: clampedLeft,
         flip,
       });
@@ -52,7 +59,7 @@ export function InfoTooltip({ text }: { text: string }) {
                 transform: coords.flip ? "translate(-50%, 0)" : "translate(-50%, -100%)",
                 zIndex: 9999,
               }}
-              className="w-64 p-3 rounded-xl bg-[#0D1320]/95 border border-cyan-400/35 shadow-[0_12px_32px_rgba(0,0,0,0.75)] backdrop-blur-xl text-[11px] leading-relaxed text-slate-200 pointer-events-none"
+              className="w-64 p-3 rounded-xl bg-[#0D1320]/95 border border-cyan-400/40 shadow-[0_12px_32px_rgba(0,0,0,0.8)] backdrop-blur-xl text-[11px] leading-relaxed text-slate-200 pointer-events-none"
             >
               {text}
             </motion.div>
