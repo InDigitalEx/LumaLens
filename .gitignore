@@ -1,0 +1,13 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Build outputs
+dist/
+src-tauri/target/
+
+# Local ONNX models & user configs
+models/*.onnx
+*.log
+.DS_Store
+Thumbs.db
