@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
@@ -10,8 +10,10 @@ import {
   AlignRight,
   BookOpen,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
@@ -51,6 +53,17 @@ import { InfoTooltip } from "./InfoTooltip";
 import { OnboardingWizard, TRANSLATOR_INFO } from "./OnboardingWizard";
 import { HotkeyInput } from "./HotkeyInput";
 import { CustomSelect } from "./CustomSelect";
+import {
+  GEMINI_MODEL_OPTIONS,
+  GROQ_MODEL_OPTIONS,
+  LLM_PROMPT_PRESETS,
+  OLLAMA_MODEL_OPTIONS,
+  OPENAI_MODEL_OPTIONS,
+  OPENROUTER_MODEL_OPTIONS,
+  detectActivePromptPreset,
+  supportsLlmPrompt,
+  withCurrentModel,
+} from "../presets/llmPresets";
 
 type TabId = "general" | "captureOcr" | "translator" | "zones" | "hotkeys" | "system";
 
@@ -157,7 +170,7 @@ const OCR_OPTIONS: {
   },
   {
     id: "onnx_directml",
-    title: "PP-OCRv4 (ONNX DirectML)",
+    title: "PP-OCRv6 Small (ONNX DirectML)",
     descRu:
       "Нейросетевой OCR с ускорением на любой видеокарте (NVIDIA/AMD/Intel). Лучше всех читает игровые шрифты и обводку.",
     descEn:
@@ -168,11 +181,11 @@ const OCR_OPTIONS: {
   },
   {
     id: "onnx_server",
-    title: "PP-OCRv4 HD (Server DirectML)",
+    title: "PP-OCRv6 Medium HD (DirectML)",
     descRu:
-      "Тяжеловесная HD-нейросеть (~203 МБ) с максимальной точностью. Лучше всего читает сложные игровые шрифты и мелкий текст.",
+      "Тяжеловесная HD-нейросеть (~132 МБ) с максимальной точностью. Лучше всего читает сложные игровые шрифты и мелкий текст.",
     descEn:
-      "Heavyweight HD neural OCR (~203 MB) for peak accuracy on stylized game fonts and tiny UI text.",
+      "Heavyweight HD neural OCR (~132 MB) for peak accuracy on stylized game fonts and tiny UI text.",
     speed: 3,
     lightweight: 2,
     gameQuality: 5,
@@ -186,6 +199,8 @@ export function SettingsWindow() {
   const [selectedZoneId, setSelectedZoneId] = useState<string>("");
   const [testInput, setTestInput] = useState("Hold [E] to breach the security door.");
   const [testResult, setTestResult] = useState("");
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [testing, setTesting] = useState(false);
   const [pipelineStatus, setPipelineStatus] = useState<PipelineStatusPayload | null>(null);
   const [mobileStatus, setMobileStatus] = useState<ModelsStatus | null>(null);
@@ -253,6 +268,18 @@ export function SettingsWindow() {
         onSave={updateAndSave}
         onFinish={(openZones) => {
           setShowWizard(false);
+          invoke<ModelsStatus>("check_ppocr_models", {
+            modelsDir: config.onnxModelsDir,
+            variant: "mobile",
+          })
+            .then(setMobileStatus)
+            .catch(() => {});
+          invoke<ModelsStatus>("check_ppocr_models", {
+            modelsDir: config.onnxModelsDir,
+            variant: "server",
+          })
+            .then(setServerStatus)
+            .catch(() => {});
           if (openZones) invoke("open_zone_editor");
         }}
       />
@@ -304,6 +331,12 @@ export function SettingsWindow() {
     const variant = eng === "onnx_server" ? "server" : "mobile";
     setDownloadingModels(true);
     setDlError("");
+    const pausedCfg = config.autoTranslateActive
+      ? { ...config, autoTranslateActive: false }
+      : config;
+    if (config.autoTranslateActive) {
+      await updateAndSave(pausedCfg);
+    }
     try {
       const status = await invoke<ModelsStatus>("download_ppocr_models", {
         modelsDir: config.onnxModelsDir,
@@ -311,12 +344,29 @@ export function SettingsWindow() {
       });
       if (variant === "server") setServerStatus(status);
       else setMobileStatus(status);
-      await updateAndSave({ ...config, ocrEngine: eng });
+      await updateAndSave({ ...pausedCfg, ocrEngine: eng });
       setModalEngine(null);
     } catch (err) {
       setDlError(String(err));
     } finally {
       setDownloadingModels(false);
+    }
+  };
+
+  const handleDeleteModels = async (targetEngine: OcrEngine) => {
+    const variant = targetEngine === "onnx_server" ? "server" : "mobile";
+    setDlError("");
+    try {
+      const status = await invoke<ModelsStatus>("delete_ppocr_models", {
+        modelsDir: config.onnxModelsDir,
+        variant,
+      });
+      if (variant === "server") setServerStatus(status);
+      else setMobileStatus(status);
+      const nextEngine = config.ocrEngine === targetEngine ? "windows_ocr" : config.ocrEngine;
+      setConfig({ ...config, ocrEngine: nextEngine, autoTranslateActive: false });
+    } catch (err) {
+      setDlError(String(err));
     }
   };
 
@@ -445,7 +495,11 @@ export function SettingsWindow() {
                   {isRu ? "Монитор" : "Live Status"}
                 </span>
                 {pipelineStatus && (
-                  <span className="opacity-75">{pipelineStatus.latencyMs} ms</span>
+                  <span className="opacity-75 font-mono text-[10px]">
+                    {typeof pipelineStatus.ocrMs === "number" && pipelineStatus.ocrMs > 0
+                      ? `OCR ${pipelineStatus.ocrMs} / ${pipelineStatus.latencyMs} ms`
+                      : `${pipelineStatus.latencyMs} ms`}
+                  </span>
                 )}
               </div>
               <div className="opacity-70 truncate">
@@ -509,7 +563,7 @@ export function SettingsWindow() {
                 onClick={() => setActiveTab("captureOcr")}
                 className="px-2 py-0.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 font-medium transition"
               >
-                {config.ocrEngine === "onnx_server" ? "PP-OCRv4 HD" : config.ocrEngine === "onnx_directml" ? "PP-OCRv4" : "WinOCR"}
+                {config.ocrEngine === "onnx_server" ? "PP-OCRv6 Medium HD" : config.ocrEngine === "onnx_directml" ? "PP-OCRv6" : "WinOCR"}
               </button>
               <span className="opacity-35">→</span>
               <button
@@ -519,6 +573,18 @@ export function SettingsWindow() {
                 {TRANSLATOR_INFO.find((x) => x.id === config.translatorEngine)?.name ||
                   config.translatorEngine}
               </button>
+              {supportsLlmPrompt(config.translatorEngine) && (() => {
+                const activePreset = detectActivePromptPreset(config.llmPrompt);
+                return (
+                  <button
+                    onClick={() => setActiveTab("translator")}
+                    title={isRu ? `Промпт: ${activePreset.labelRu}` : `Prompt: ${activePreset.labelEn}`}
+                    className={`px-1.5 py-0.5 rounded-md border text-[10px] font-medium transition ${activePreset.pillClass}`}
+                  >
+                    {isRu ? activePreset.shortRu : activePreset.shortEn}
+                  </button>
+                );
+              })()}
             </div>
             <div className="flex items-center gap-1.5">
               <button
@@ -591,7 +657,7 @@ export function SettingsWindow() {
                         <InfoTooltip
                           text={
                             isRu
-                              ? "Язык текста внутри самой игры. Для Windows OCR убедитесь, что этот языковой пакет установлен в Windows, либо выберите PP-OCRv4."
+                              ? "Язык текста внутри самой игры. Для Windows OCR убедитесь, что этот языковой пакет установлен в Windows, либо выберите PP-OCRv6."
                               : "Language of the text inside the game."
                           }
                         />
@@ -728,6 +794,70 @@ export function SettingsWindow() {
                         className="flex-1 accent-cyan-400"
                       />
                     </div>
+
+                    <div className="pt-3 mt-1 border-t border-white/10 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-xs font-semibold opacity-90 flex items-center gap-1.5">
+                          <Zap className="w-4 h-4 text-emerald-300" />
+                          {isRu
+                            ? "Моментальное скрытие при исчезновении текста"
+                            : "Instant hide when text disappears"}
+                          <InfoTooltip
+                            text={
+                              isRu
+                                ? "Скрывает перевод сразу после смены окна или исчезновения текста (например, при переключении из игры в браузер или YouTube) и отменяет запоздалые ответы. Встроена защита от мерцания (2 кадра подтверждения)."
+                                : "Clears translations right away when you switch windows or text disappears, cancelling stale in-flight replies. Uses a 2-frame debounce to prevent flicker."
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] opacity-65 mt-0.5">
+                          {config.instantHide
+                            ? isRu
+                              ? "Включено: перевод пропадает сразу, без задержки в 2.5 сек."
+                              : "Enabled: clears immediately with no 2.5s linger"
+                            : isRu
+                              ? "Выключено: быстрые всплывающие фразы могут доотображаться до 2.5 сек."
+                              : "Disabled: brief popups may linger up to 2.5s"}
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={config.instantHide}
+                        onChange={(v) =>
+                          updateAndSave({ ...config, instantHide: v })
+                        }
+                      />
+                    </div>
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-xs font-semibold opacity-90 flex items-center gap-1.5">
+                          {isRu
+                            ? "Показывать статус перевода в оверлее"
+                            : "Show translation status on overlay"}
+                          <InfoTooltip
+                            text={
+                              isRu
+                                ? "Отображает компактную строку состояния прямо в оверлее (например, «Ожидание перевода», «Перевод активен», «Смена переводчика») — без технических кодов, названий моделей и логов."
+                                : "Displays a compact status pill on the overlay (e.g. 'Translating…', 'Translation active', 'Switching translator…') with no technical details."
+                            }
+                          />
+                        </div>
+                        <div className="text-[11px] opacity-65 mt-0.5">
+                          {config.showOverlayStatus
+                            ? isRu
+                              ? "Включено: вверху оверлея видно текущее состояние перевода."
+                              : "Enabled: shows a compact status pill at the top of the overlay"
+                            : isRu
+                              ? "Выключено: на оверлее отображается только сам перевод."
+                              : "Disabled: only translated text is shown on the overlay"}
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={Boolean(config.showOverlayStatus)}
+                        onChange={(v) =>
+                          updateAndSave({ ...config, showOverlayStatus: v })
+                        }
+                      />
+                    </div>
                   </div>
                 </>
               )}
@@ -797,7 +927,7 @@ export function SettingsWindow() {
                       <InfoTooltip
                         text={
                           isRu
-                            ? "Движок, который превращает картинку с экрана в текст. Windows OCR встроен в ОС, а PP-OCRv4 — нейросеть для сложных игровых шрифтов."
+                            ? "Движок, который превращает картинку с экрана в текст. Windows OCR встроен в ОС, а PP-OCRv6 — нейросеть для сложных игровых шрифтов."
                             : "Engine that converts screen pixels to text."
                         }
                       />
@@ -829,7 +959,7 @@ export function SettingsWindow() {
                                 ) : (
                                   <span className="inline-flex items-center gap-1 text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 font-semibold shrink-0">
                                     <Download className="w-2.5 h-2.5" />
-                                    {opt.id === "onnx_server" ? "~203 MB" : "~15 MB"}
+                                    {opt.id === "onnx_server" ? "~132 MB" : "~30 MB"}
                                   </span>
                                 )
                               ) : (
@@ -923,11 +1053,11 @@ export function SettingsWindow() {
                                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                                 {config.ocrEngine === "onnx_server"
                                   ? isRu
-                                    ? "Модель PP-OCRv4 HD установлена и готова к работе"
-                                    : "PP-OCRv4 HD model installed and ready"
+                                    ? "Модель PP-OCRv6 Medium HD установлена и готова к работе"
+                                    : "PP-OCRv6 Medium HD model installed and ready"
                                   : isRu
-                                    ? "Модель PP-OCRv4 Fast установлена и готова к работе"
-                                    : "PP-OCRv4 Fast model installed and ready"}
+                                    ? "Модель PP-OCRv6 Small установлена и готова к работе"
+                                    : "PP-OCRv6 Small model installed and ready"}
                               </span>
                             ) : (
                               <span className="text-amber-200/90">
@@ -956,28 +1086,40 @@ export function SettingsWindow() {
                             {dlError && <div className="text-red-400 mt-1">{dlError}</div>}
                           </div>
 
-                          <button
-                            onClick={() => handleDownloadModels(config.ocrEngine)}
-                            disabled={downloadingModels}
-                            className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs shrink-0 ${theme.accentBg}`}
-                          >
-                            {downloadingModels ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Download className="w-3.5 h-3.5" />
+                          <div className="flex items-center gap-2 shrink-0">
+                            {(config.ocrEngine === "onnx_server" ? serverStatus?.installed : mobileStatus?.installed) && (
+                              <button
+                                onClick={() => handleDeleteModels(config.ocrEngine)}
+                                disabled={downloadingModels}
+                                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs bg-red-500/15 hover:bg-red-500/25 border border-red-400/30 text-red-200 disabled:opacity-40 transition"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                {isRu ? "Удалить" : "Delete"}
+                              </button>
                             )}
-                            {downloadingModels
-                              ? isRu
-                                ? "Скачивание..."
-                                : "Downloading..."
-                              : (config.ocrEngine === "onnx_server" ? serverStatus?.installed : mobileStatus?.installed)
+                            <button
+                              onClick={() => handleDownloadModels(config.ocrEngine)}
+                              disabled={downloadingModels}
+                              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs shrink-0 ${theme.accentBg}`}
+                            >
+                              {downloadingModels ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              {downloadingModels
                                 ? isRu
-                                  ? "Переустановить"
-                                  : "Reinstall"
-                                : isRu
-                                  ? "Скачать модель"
-                                  : "Download Model"}
-                          </button>
+                                  ? "Скачивание..."
+                                  : "Downloading..."
+                                : (config.ocrEngine === "onnx_server" ? serverStatus?.installed : mobileStatus?.installed)
+                                  ? isRu
+                                    ? "Переустановить"
+                                    : "Reinstall"
+                                  : isRu
+                                    ? "Скачать модель"
+                                    : "Download Model"}
+                            </button>
+                          </div>
                         </div>
                       </motion.div>
                     )}
@@ -991,16 +1133,16 @@ export function SettingsWindow() {
                         <InfoTooltip
                           text={
                             isRu
-                              ? "Как часто проверять экран на появление новых субтитров. 200–300 мс — идеальный баланс скорости и нагрузки."
+                              ? "Как часто проверять экран на появление новых субтитров. 60–120 мс — для динамичных игр и коротких всплывающих подсказок, 200–300 мс — экономия ЦП."
                               : "How often to check the zone for text changes."
                           }
                         />
                       </label>
                       <input
                         type="range"
-                        min={100}
+                        min={40}
                         max={1000}
-                        step={50}
+                        step={20}
                         value={config.scanIntervalMs}
                         onChange={(e) =>
                           updateAndSave({
@@ -1149,20 +1291,71 @@ export function SettingsWindow() {
                       const steps = isRu ? activeTr?.stepsRu : activeTr?.stepsEn;
                       if (!steps || steps.length === 0) return null;
                       return (
-                        <div className="p-3.5 rounded-xl bg-black/35 border border-cyan-500/25 space-y-2">
-                          <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
-                            <BookOpen className="w-3.5 h-3.5" />
-                            {isRu
-                              ? `Пошаговый гайд: ${activeTr?.name}`
-                              : `Step-by-step setup: ${activeTr?.name}`}
+                        <div className="p-3.5 rounded-xl bg-black/35 border border-cyan-500/25 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
+                              <BookOpen className="w-3.5 h-3.5" />
+                              {isRu
+                                ? `Пошаговый гайд: ${activeTr?.name}`
+                                : `Step-by-step setup: ${activeTr?.name}`}
+                            </div>
+                            {activeTr?.guideUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  invoke("open_external_url", { url: activeTr.guideUrl }).catch(
+                                    () => {}
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-[11px] font-semibold text-cyan-100 transition"
+                              >
+                                <span>
+                                  {isRu ? activeTr.guideLabelRu : activeTr.guideLabelEn}
+                                </span>
+                                <ExternalLink className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
-                          <ol className="space-y-1 text-[11px] text-slate-300 list-decimal list-inside">
+                          <ol className="space-y-1.5 text-[11px] text-slate-200/90">
                             {steps.map((step, idx) => (
-                              <li key={idx} className="leading-relaxed">
-                                {step}
+                              <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                                <span className="shrink-0 w-4 h-4 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold flex items-center justify-center mt-0.5">
+                                  {idx + 1}
+                                </span>
+                                <span>{step}</span>
                               </li>
                             ))}
                           </ol>
+                          {activeTr?.copyCmd && (
+                            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-black/50 border border-white/15">
+                              <code className="text-[11px] font-mono text-cyan-300 truncate">
+                                {activeTr.copyCmd}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard
+                                    ?.writeText(activeTr.copyCmd || "")
+                                    .catch(() => {});
+                                  setCopiedCmd(true);
+                                  setTimeout(() => setCopiedCmd(false), 1800);
+                                }}
+                                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white transition"
+                              >
+                                {copiedCmd ? (
+                                  <>
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+                                    <span>{isRu ? "Скопировано" : "Copied"}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>{isRu ? "Копировать" : "Copy"}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -1195,17 +1388,15 @@ export function SettingsWindow() {
                           }
                           className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
                         />
-                        <input
-                          type="text"
-                          placeholder={t.translator.model}
-                          value={config.apiKeys.geminiModel}
-                          onChange={(e) =>
+                        <CustomSelect
+                          value={config.apiKeys.geminiModel || "gemini-3.5-flash-lite"}
+                          onChange={(val) =>
                             updateAndSave({
                               ...config,
-                              apiKeys: { ...config.apiKeys, geminiModel: e.target.value },
+                              apiKeys: { ...config.apiKeys, geminiModel: val },
                             })
                           }
-                          className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
+                          options={withCurrentModel(GEMINI_MODEL_OPTIONS, config.apiKeys.geminiModel)}
                         />
                       </div>
                     )}
@@ -1224,17 +1415,15 @@ export function SettingsWindow() {
                           }
                           className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
                         />
-                        <input
-                          type="text"
-                          placeholder={t.translator.model}
-                          value={config.apiKeys.openaiModel}
-                          onChange={(e) =>
+                        <CustomSelect
+                          value={config.apiKeys.openaiModel || "gpt-4o-mini"}
+                          onChange={(val) =>
                             updateAndSave({
                               ...config,
-                              apiKeys: { ...config.apiKeys, openaiModel: e.target.value },
+                              apiKeys: { ...config.apiKeys, openaiModel: val },
                             })
                           }
-                          className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
+                          options={withCurrentModel(OPENAI_MODEL_OPTIONS, config.apiKeys.openaiModel)}
                         />
                       </div>
                     )}
@@ -1254,6 +1443,60 @@ export function SettingsWindow() {
                       />
                     )}
 
+                    {config.translatorEngine === "openrouter" && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <input
+                          type="password"
+                          placeholder="OpenRouter API Key (sk-or-...)"
+                          value={config.apiKeys.openrouterKey || ""}
+                          onChange={(e) =>
+                            updateAndSave({
+                              ...config,
+                              apiKeys: { ...config.apiKeys, openrouterKey: e.target.value },
+                            })
+                          }
+                          className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
+                        />
+                        <CustomSelect
+                          value={config.apiKeys.openrouterModel || "openrouter/free"}
+                          onChange={(val) =>
+                            updateAndSave({
+                              ...config,
+                              apiKeys: { ...config.apiKeys, openrouterModel: val },
+                            })
+                          }
+                          options={withCurrentModel(OPENROUTER_MODEL_OPTIONS, config.apiKeys.openrouterModel)}
+                        />
+                      </div>
+                    )}
+
+                    {config.translatorEngine === "groq" && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <input
+                          type="password"
+                          placeholder="Groq API Key (gsk_...)"
+                          value={config.apiKeys.groqKey || ""}
+                          onChange={(e) =>
+                            updateAndSave({
+                              ...config,
+                              apiKeys: { ...config.apiKeys, groqKey: e.target.value },
+                            })
+                          }
+                          className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
+                        />
+                        <CustomSelect
+                          value={config.apiKeys.groqModel || "llama-3.1-8b-instant"}
+                          onChange={(val) =>
+                            updateAndSave({
+                              ...config,
+                              apiKeys: { ...config.apiKeys, groqModel: val },
+                            })
+                          }
+                          options={withCurrentModel(GROQ_MODEL_OPTIONS, config.apiKeys.groqModel)}
+                        />
+                      </div>
+                    )}
+
                     {config.translatorEngine === "ollama" && (
                       <div className="grid grid-cols-2 gap-3">
                         <input
@@ -1268,20 +1511,85 @@ export function SettingsWindow() {
                           }
                           className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
                         />
-                        <input
-                          type="text"
-                          placeholder={t.translator.model}
-                          value={config.apiKeys.ollamaModel}
-                          onChange={(e) =>
+                        <CustomSelect
+                          value={config.apiKeys.ollamaModel || "qwen2.5:7b"}
+                          onChange={(val) =>
                             updateAndSave({
                               ...config,
-                              apiKeys: { ...config.apiKeys, ollamaModel: e.target.value },
+                              apiKeys: { ...config.apiKeys, ollamaModel: val },
                             })
                           }
-                          className="bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs"
+                          options={withCurrentModel(OLLAMA_MODEL_OPTIONS, config.apiKeys.ollamaModel)}
                         />
                       </div>
                     )}
+
+                    {supportsLlmPrompt(config.translatorEngine) && (() => {
+                      const activePreset = detectActivePromptPreset(config.llmPrompt);
+                      return (
+                        <div className="space-y-2.5 pt-3 border-t border-white/10">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <label className="text-xs font-semibold text-white/90">
+                              {isRu
+                                ? "Пресет и промпт для нейросетей"
+                                : "LLM Prompt & Presets"}
+                            </label>
+                            <span
+                              className={`text-[10px] px-2 py-0.5 rounded-md border font-medium ${activePreset.pillClass}`}
+                            >
+                              {isRu ? activePreset.labelRu : activePreset.labelEn}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {LLM_PROMPT_PRESETS.map((preset) => {
+                              const isActive = activePreset.id === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateAndSave({
+                                      ...config,
+                                      llmPrompt: preset.prompt,
+                                    })
+                                  }
+                                  className={`text-[11px] px-2.5 py-1.5 rounded-lg border font-medium transition ${
+                                    isActive ? preset.activeBtnClass : preset.btnClass
+                                  }`}
+                                >
+                                  {isRu ? preset.labelRu : preset.labelEn}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => promptTextareaRef.current?.focus()}
+                              className={`text-[11px] px-2.5 py-1.5 rounded-lg border font-medium transition ${
+                                activePreset.id === "custom"
+                                  ? "bg-slate-500/30 text-white border-slate-300/60 ring-1 ring-slate-300/40"
+                                  : "bg-white/5 hover:bg-white/10 opacity-75 hover:opacity-100 border-white/10"
+                              }`}
+                            >
+                              {isRu ? "Свой" : "Custom"}
+                            </button>
+                          </div>
+                          <textarea
+                            ref={promptTextareaRef}
+                            rows={3}
+                            value={config.llmPrompt || ""}
+                            onChange={(e) =>
+                              updateAndSave({ ...config, llmPrompt: e.target.value })
+                            }
+                            placeholder={
+                              isRu
+                                ? "Оставьте пустым — используется «Игровой (универсальный)». Доступны переменные {source} и {target}. Последние 5 реплик передаются как контекст автоматически."
+                                : "Leave empty to use Gaming (General). Supports {source} and {target}. Up to 5 previous lines are sent as context automatically."
+                            }
+                            className="w-full bg-black/40 border border-white/15 focus:border-cyan-400/60 rounded-xl px-3 py-2 text-xs leading-relaxed outline-none resize-y transition"
+                          />
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex gap-2">
                       <input
@@ -1367,13 +1675,22 @@ export function SettingsWindow() {
                           <button
                             key={z.id}
                             onClick={() => setSelectedZoneId(z.id)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+                            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
                               z.id === activeZone?.id
                                 ? "border-cyan-400 bg-cyan-500/20 text-white"
-                                : "border-white/10 bg-black/25 opacity-65 hover:opacity-100"
+                                : z.enabled
+                                  ? "border-white/10 bg-black/25 opacity-80 hover:opacity-100"
+                                  : "border-rose-500/25 bg-rose-500/10 text-rose-200/80 opacity-85 hover:opacity-100"
                             }`}
                           >
-                            {z.name} {z.enabled ? "●" : "○"}
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                z.enabled
+                                  ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                                  : "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.85)]"
+                              }`}
+                            />
+                            <span>{z.name}</span>
                           </button>
                         ))}
                         <button

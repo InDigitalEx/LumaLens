@@ -12,6 +12,7 @@ pub struct OcrBlock {
     pub y_norm: f32,
     pub w_norm: f32,
     pub h_norm: f32,
+    pub line_h_norm: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,14 +33,16 @@ pub struct ModelDownloadProgress {
 
 fn resolve_variant_dir(models_dir: &str, variant: Option<&str>) -> PathBuf {
     match variant {
-        Some("server") => Path::new(models_dir).join("server"),
-        _ => Path::new(models_dir).to_path_buf(),
+        Some("server") | Some("medium") | Some("v6-medium") => {
+            Path::new(models_dir).join("v6-medium")
+        }
+        _ => Path::new(models_dir).join("v6-small"),
     }
 }
 
 pub fn check_models(models_dir: &str, variant: Option<&str>) -> ModelsStatus {
     let dir = resolve_variant_dir(models_dir, variant);
-    let required = ["det.onnx", "rec.onnx", "ppocr_keys.txt"];
+    let required = ["det.onnx", "rec.onnx", "rec.yml"];
     let mut missing = Vec::new();
     for f in required {
         if !dir.join(f).exists() {
@@ -53,41 +56,74 @@ pub fn check_models(models_dir: &str, variant: Option<&str>) -> ModelsStatus {
     }
 }
 
+pub fn unload_pipeline(variant: Option<&str>) {
+    #[cfg(feature = "onnx-directml")]
+    {
+        let target = match variant {
+            Some("server") | Some("medium") | Some("v6-medium") => Some("v6-medium"),
+            Some("mobile") | Some("small") | Some("v6-small") => Some("v6-small"),
+            _ => None,
+        };
+        ppocr::unload(target);
+    }
+    #[cfg(not(feature = "onnx-directml"))]
+    {
+        let _ = variant;
+    }
+}
+
+pub fn delete_models(models_dir: &str, variant: Option<&str>) -> Result<ModelsStatus> {
+    unload_pipeline(variant);
+    let dir = resolve_variant_dir(models_dir, variant);
+    if dir.exists() {
+        for f in ["det.onnx", "rec.onnx", "rec.yml"] {
+            let p = dir.join(f);
+            if p.exists() {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+        // Remove directory if empty
+        let _ = std::fs::remove_dir(&dir);
+    }
+    Ok(check_models(models_dir, variant))
+}
+
 pub async fn download_ppocr_models(
     app: &AppHandle,
     models_dir: &str,
     variant: Option<&str>,
 ) -> Result<()> {
+    let _ = delete_models(models_dir, variant);
     let dir = resolve_variant_dir(models_dir, variant);
     std::fs::create_dir_all(&dir)?;
 
     let files: [(&str, &str); 3] = match variant {
-        Some("server") => [
+        Some("server") | Some("medium") | Some("v6-medium") => [
             (
                 "det.onnx",
-                "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_server_infer.onnx",
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx/resolve/main/inference.onnx",
             ),
             (
                 "rec.onnx",
-                "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_server_infer.onnx",
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx/resolve/main/inference.onnx",
             ),
             (
-                "ppocr_keys.txt",
-                "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt",
+                "rec.yml",
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx/resolve/main/inference.yml",
             ),
         ],
         _ => [
             (
                 "det.onnx",
-                "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/main/inference.onnx",
             ),
             (
                 "rec.onnx",
-                "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx",
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.onnx",
             ),
             (
-                "ppocr_keys.txt",
-                "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/ppocr/utils/ppocr_keys_v1.txt",
+                "rec.yml",
+                "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.yml",
             ),
         ],
     };
@@ -141,19 +177,82 @@ pub async fn download_ppocr_models(
     Ok(())
 }
 
-/// Recognizes spatial text blocks using strictly the user-selected engine (no silent fallback).
+fn is_cyrillic_unique(ch: char) -> bool {
+    matches!(
+        ch,
+        'Б' | 'Г'
+            | 'Д'
+            | 'Ё'
+            | 'Ж'
+            | 'З'
+            | 'И'
+            | 'Й'
+            | 'Л'
+            | 'П'
+            | 'Ф'
+            | 'Ц'
+            | 'Ч'
+            | 'Ш'
+            | 'Щ'
+            | 'Ъ'
+            | 'Ы'
+            | 'Ь'
+            | 'Э'
+            | 'Ю'
+            | 'Я'
+            | 'б'
+            | 'в'
+            | 'г'
+            | 'д'
+            | 'ё'
+            | 'ж'
+            | 'з'
+            | 'и'
+            | 'й'
+            | 'к'
+            | 'л'
+            | 'м'
+            | 'н'
+            | 'п'
+            | 'т'
+            | 'ф'
+            | 'ц'
+            | 'ч'
+            | 'ш'
+            | 'щ'
+            | 'ъ'
+            | 'ы'
+            | 'ь'
+            | 'э'
+            | 'ю'
+            | 'я'
+            | 'І'
+            | 'Ї'
+            | 'Є'
+            | 'Ґ'
+            | 'і'
+            | 'ї'
+            | 'є'
+            | 'ґ'
+    )
+}
+
 fn is_cyrillic_text(s: &str) -> bool {
     let mut alpha = 0usize;
     let mut cyr = 0usize;
+    let mut has_unique = false;
     for ch in s.chars() {
         if ch.is_alphabetic() {
             alpha += 1;
             if ('\u{0400}'..='\u{04FF}').contains(&ch) {
                 cyr += 1;
+                if is_cyrillic_unique(ch) {
+                    has_unique = true;
+                }
             }
         }
     }
-    cyr >= 2 && cyr * 2 >= alpha
+    cyr >= 2 && has_unique && cyr * 2 >= alpha
 }
 
 fn blocks_overlap(a: &OcrBlock, b: &OcrBlock) -> bool {
@@ -174,7 +273,11 @@ fn filter_out_cyrillic_overlaps(blocks: Vec<OcrBlock>, ru_blocks: &[OcrBlock]) -
     }
     blocks
         .into_iter()
-        .filter(|b| !ru_blocks.iter().any(|rb| is_cyrillic_text(&rb.text) && blocks_overlap(b, rb)))
+        .filter(|b| {
+            !ru_blocks
+                .iter()
+                .any(|rb| is_cyrillic_text(&rb.text) && blocks_overlap(b, rb))
+        })
         .collect()
 }
 
@@ -221,6 +324,7 @@ fn extract_winrt_blocks_from_result(
                                         y_norm: ((min_y - pad_y) / ch).clamp(0.0, 0.98),
                                         w_norm: ((max_x - min_x) / cw).clamp(0.01, 1.0),
                                         h_norm: ((max_y - min_y) / ch).clamp(0.005, 1.0),
+                                        line_h_norm: ((max_y - min_y) / ch).clamp(0.005, 0.2),
                                     });
                                     cur_text.clear();
                                     min_x = f32::MAX;
@@ -247,6 +351,7 @@ fn extract_winrt_blocks_from_result(
                             y_norm: ((min_y - pad_y) / ch).clamp(0.0, 0.98),
                             w_norm: ((max_x - min_x) / cw).clamp(0.01, 1.0),
                             h_norm: ((max_y - min_y) / ch).clamp(0.005, 1.0),
+                            line_h_norm: ((max_y - min_y) / ch).clamp(0.005, 0.2),
                         });
                     }
                 }
@@ -257,7 +362,12 @@ fn extract_winrt_blocks_from_result(
 }
 
 #[cfg(target_os = "windows")]
-fn detect_winrt_cyrillic_blocks(rgba: &[u8], width: u32, height: u32) -> Vec<OcrBlock> {
+fn detect_winrt_cyrillic_blocks(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    pad: f32,
+) -> Vec<OcrBlock> {
     use windows::core::HSTRING;
     use windows::Globalization::Language;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -300,12 +410,13 @@ fn detect_winrt_cyrillic_blocks(rgba: &[u8], width: u32, height: u32) -> Vec<Ocr
     let Ok(res) = op.get() else {
         return Vec::new();
     };
-    extract_winrt_blocks_from_result(&res, width.max(1) as f32, height.max(1) as f32, 16.0, 16.0)
+    extract_winrt_blocks_from_result(&res, width.max(1) as f32, height.max(1) as f32, pad, pad)
         .into_iter()
         .filter(|b| is_cyrillic_text(&b.text))
         .collect()
 }
 
+/// Recognizes spatial text blocks using strictly the user-selected engine (no silent fallback).
 pub async fn recognize_blocks(
     img: &RgbaImage,
     engine: &str,
@@ -314,31 +425,37 @@ pub async fn recognize_blocks(
     onnx_use_gpu: bool,
     onnx_models_dir: &str,
 ) -> Result<Vec<OcrBlock>> {
-    let mut blocks = match engine {
-        "onnx_directml" => {
-            recognize_onnx_directml(img, onnx_use_gpu, onnx_models_dir, "mobile").await?
-        }
-        "onnx_server" => {
-            recognize_onnx_directml(img, onnx_use_gpu, onnx_models_dir, "server").await?
-        }
-        _ => recognize_windows_ocr(img, source_lang, target_lang).await?,
+    let _is_onnx = engine == "onnx_directml" || engine == "onnx_server";
+    let variant = if engine == "onnx_server" {
+        "v6-medium"
+    } else {
+        "v6-small"
     };
 
-    // For PP-OCRv4 (which lacks Cyrillic keys), filter out ONLY the blocks that overlap with Russian Cyrillic
+    // Run PP-OCRv6 and WinRT Cyrillic overlap detector in parallel so mixed RU+EN filtering adds near-zero latency
     #[cfg(target_os = "windows")]
-    if (engine == "onnx_directml" || engine == "onnx_server")
-        && target_lang == "ru"
-        && source_lang != "ru"
-        && !blocks.is_empty()
-    {
+    if _is_onnx && target_lang == "ru" && source_lang != "ru" {
         let w = img.width();
         let h = img.height();
         let raw = img.as_raw().clone();
-        let ru_blocks = tokio::task::spawn_blocking(move || detect_winrt_cyrillic_blocks(&raw, w, h))
-            .await
-            .unwrap_or_default();
-        blocks = filter_out_cyrillic_overlaps(blocks, &ru_blocks);
+        let (onnx_res, ru_res) = tokio::join!(
+            recognize_onnx_directml(img, onnx_use_gpu, onnx_models_dir, variant),
+            tokio::task::spawn_blocking(move || detect_winrt_cyrillic_blocks(&raw, w, h, 0.0))
+        );
+        let mut blocks = onnx_res?;
+        if !blocks.is_empty() {
+            let ru_blocks = ru_res.unwrap_or_default();
+            blocks = filter_out_cyrillic_overlaps(blocks, &ru_blocks);
+        }
+        return Ok(blocks);
     }
+
+    let blocks = match engine {
+        "onnx_directml" | "onnx_server" => {
+            recognize_onnx_directml(img, onnx_use_gpu, onnx_models_dir, variant).await?
+        }
+        _ => recognize_windows_ocr(img, source_lang, target_lang).await?,
+    };
 
     Ok(blocks)
 }
@@ -351,7 +468,15 @@ pub async fn recognize_text(
     onnx_use_gpu: bool,
     onnx_models_dir: &str,
 ) -> Result<String> {
-    let blocks = recognize_blocks(img, engine, source_lang, "ru", onnx_use_gpu, onnx_models_dir).await?;
+    let blocks = recognize_blocks(
+        img,
+        engine,
+        source_lang,
+        "ru",
+        onnx_use_gpu,
+        onnx_models_dir,
+    )
+    .await?;
     Ok(blocks
         .into_iter()
         .map(|b| b.text)
@@ -372,7 +497,10 @@ async fn recognize_windows_ocr(
         let s_lang = source_lang.to_string();
         let t_lang = target_lang.to_string();
 
-        tokio::task::spawn_blocking(move || run_winrt_ocr_blocks(&raw, width, height, &s_lang, &t_lang)).await?
+        tokio::task::spawn_blocking(move || {
+            run_winrt_ocr_blocks(&raw, width, height, &s_lang, &t_lang)
+        })
+        .await?
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -455,17 +583,18 @@ fn run_winrt_ocr_blocks(
 
     let result = engine.RecognizeAsync(&bitmap)?.get()?;
 
+    let fw = final_w.max(1) as f32;
+    let fh = final_h.max(1) as f32;
+    let pad_x = 16.0 * (fw / width.max(1) as f32);
+    let pad_y = 16.0 * (fh / height.max(1) as f32);
+
     let mut ru_blocks: Vec<OcrBlock> = Vec::new();
     if target_lang == "ru" && source_lang != "ru" {
         if let Ok(ru_lang) = Language::CreateLanguage(&HSTRING::from("ru-RU")) {
             if let Ok(ru_engine) = OcrEngine::TryCreateFromLanguage(&ru_lang) {
                 if let Ok(ru_op) = ru_engine.RecognizeAsync(&bitmap) {
                     if let Ok(ru_res) = ru_op.get() {
-                        let fw = final_w.max(1) as f32;
-                        let fh = final_h.max(1) as f32;
-                        let px = 16.0 * (fw / width.max(1) as f32);
-                        let py = 16.0 * (fh / height.max(1) as f32);
-                        ru_blocks = extract_winrt_blocks_from_result(&ru_res, fw, fh, px, py)
+                        ru_blocks = extract_winrt_blocks_from_result(&ru_res, fw, fh, pad_x, pad_y)
                             .into_iter()
                             .filter(|b| is_cyrillic_text(&b.text))
                             .collect();
@@ -475,10 +604,6 @@ fn run_winrt_ocr_blocks(
         }
     }
 
-    let fw = final_w.max(1) as f32;
-    let fh = final_h.max(1) as f32;
-    let pad_x = 16.0 * (fw / width.max(1) as f32);
-    let pad_y = 16.0 * (fh / height.max(1) as f32);
     let mut blocks = extract_winrt_blocks_from_result(&result, fw, fh, pad_x, pad_y);
 
     if blocks.is_empty() {
@@ -491,6 +616,7 @@ fn run_winrt_ocr_blocks(
                 y_norm: 0.1,
                 w_norm: 0.9,
                 h_norm: 0.04,
+                line_h_norm: 0.025,
             });
         }
     }
@@ -536,12 +662,28 @@ mod ppocr {
     use super::OcrBlock;
     use anyhow::{Context, Result};
     use image::{imageops::FilterType, DynamicImage, RgbaImage};
+    use ort::environment::Environment;
     use ort::ep;
+    use ort::session::builder::GraphOptimizationLevel;
     use ort::session::Session;
     use ort::value::Tensor;
     use parking_lot::Mutex;
+    use serde::Deserialize;
+    use std::collections::{HashMap, VecDeque};
     use std::path::Path;
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, Deserialize)]
+    struct RecYaml {
+        #[serde(rename = "PostProcess")]
+        post_process: Option<RecPostProcess>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct RecPostProcess {
+        character_dict: Option<Vec<String>>,
+    }
 
     struct PpOcrPipeline {
         det_session: Session,
@@ -549,73 +691,333 @@ mod ppocr {
         keys: Vec<String>,
         use_gpu: bool,
         variant: String,
+        line_cache: HashMap<u64, String>,
     }
 
-    static PIPELINE: OnceLock<Mutex<Option<PpOcrPipeline>>> = OnceLock::new();
+    struct PipelineState {
+        pipe: Option<PpOcrPipeline>,
+        last_failure: Option<(Instant, String, bool, String)>,
+    }
 
-    fn get_or_init_pipeline(
-        use_gpu: bool,
-        models_dir: &str,
-        variant: &str,
-    ) -> Result<&'static Mutex<Option<PpOcrPipeline>>> {
-        let lock = PIPELINE.get_or_init(|| Mutex::new(None));
-        let mut guard = lock.lock();
-        let needs_init = match &*guard {
-            Some(p) => p.use_gpu != use_gpu || p.variant != variant,
-            None => true,
+    static ORT_ENV: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
+    static PIPELINE: OnceLock<Mutex<PipelineState>> = OnceLock::new();
+
+    const FAIL_COOLDOWN: Duration = Duration::from_secs(10);
+    const MAX_LINE_CACHE: usize = 1024;
+
+    pub fn unload(target_variant: Option<&str>) {
+        if let Some(lock) = PIPELINE.get() {
+            let mut guard = lock.lock();
+            let should_drop = match (&guard.pipe, target_variant) {
+                (Some(p), Some(tv)) => p.variant == tv,
+                (Some(_), None) => true,
+                _ => false,
+            };
+            if should_drop {
+                guard.pipe = None;
+            }
+            if let Some((_, ref fv, _, _)) = guard.last_failure {
+                if target_variant.is_none() || target_variant == Some(fv.as_str()) {
+                    guard.last_failure = None;
+                }
+            }
+        }
+    }
+
+    fn get_ort_env() -> Result<&'static Environment> {
+        let res = ORT_ENV.get_or_init(|| {
+            ort::init()
+                .with_name("LumaLens")
+                .build()
+                .map_err(|e| e.to_string())
+        });
+        match res {
+            Ok(env) => Ok(env),
+            Err(err) => Err(anyhow::anyhow!("ONNX Runtime init error: {err}")),
+        }
+    }
+
+    fn load_keys_from_yml(rec_yml_path: &Path) -> Result<Vec<String>> {
+        let raw = std::fs::read_to_string(rec_yml_path).context("Read rec.yml")?;
+        let parsed: RecYaml = serde_yaml::from_str(&raw).context("Parse rec.yml")?;
+        let dict = parsed
+            .post_process
+            .and_then(|pp| pp.character_dict)
+            .context("Missing PostProcess.character_dict in rec.yml")?;
+
+        // Index 0 = CTC blank, then exact dictionary entries (never trim whitespace!), then trailing space
+        let mut keys = Vec::with_capacity(dict.len() + 2);
+        keys.push("blank".to_string());
+        for entry in dict {
+            keys.push(entry);
+        }
+        keys.push(" ".to_string());
+        Ok(keys)
+    }
+
+    fn build_session(env: &Environment, path: &Path, use_gpu: bool) -> Result<Session> {
+        let opt_level = if use_gpu {
+            GraphOptimizationLevel::Level1
+        } else {
+            GraphOptimizationLevel::Level3
+        };
+        let builder = Session::builder(env)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .with_optimization_level(opt_level)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut builder = if use_gpu {
+            builder
+                .with_execution_providers([
+                    ep::DirectML::default().build(),
+                    ep::CPU::default().build(),
+                ])
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+        } else {
+            builder
+                .with_execution_providers([ep::CPU::default().build()])
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+        };
+        builder
+            .commit_from_file(path)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn load_pipeline(use_gpu: bool, models_dir: &str, variant: &str) -> Result<PpOcrPipeline> {
+        let det_path = Path::new(models_dir).join("det.onnx");
+        let rec_path = Path::new(models_dir).join("rec.onnx");
+        let yml_path = Path::new(models_dir).join("rec.yml");
+
+        if !det_path.exists() || !rec_path.exists() || !yml_path.exists() {
+            return Err(anyhow::anyhow!(
+                "Neural OCR models ({variant}) not installed. Download them in Capture & OCR."
+            ));
+        }
+
+        let env = get_ort_env()?;
+        let keys = load_keys_from_yml(&yml_path)?;
+
+        // Try GPU (DirectML) first if requested; fall back cleanly to CPU if it fails
+        let (det_session, rec_session) = if use_gpu {
+            match (
+                build_session(env, &det_path, true),
+                build_session(env, &rec_path, true),
+            ) {
+                (Ok(d), Ok(r)) => (d, r),
+                _ => (
+                    build_session(env, &det_path, false).context("Load det.onnx (CPU fallback)")?,
+                    build_session(env, &rec_path, false).context("Load rec.onnx (CPU fallback)")?,
+                ),
+            }
+        } else {
+            (
+                build_session(env, &det_path, false).context("Load det.onnx")?,
+                build_session(env, &rec_path, false).context("Load rec.onnx")?,
+            )
         };
 
-        if needs_init {
-            let det_path = Path::new(models_dir).join("det.onnx");
-            let rec_path = Path::new(models_dir).join("rec.onnx");
-            let keys_path = Path::new(models_dir).join("ppocr_keys.txt");
+        Ok(PpOcrPipeline {
+            det_session,
+            rec_session,
+            keys,
+            use_gpu,
+            variant: variant.to_string(),
+            line_cache: HashMap::new(),
+        })
+    }
 
-            if !det_path.exists() || !rec_path.exists() || !keys_path.exists() {
-                return Err(anyhow::anyhow!(
-                    "Neural OCR models ({variant}) not installed. Download them in Capture & OCR."
-                ));
+    #[derive(Clone, Copy)]
+    struct DetBox {
+        // Unclipped crop box for rec.onnx
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        // Tight pre-unclip text bounds for line merging & adaptive font height
+        raw_y0: f32,
+        raw_y1: f32,
+        tight_h_sum: f32,
+        tight_h_count: usize,
+    }
+
+    fn connected_component_boxes(
+        prob: &[f32],
+        map_w: usize,
+        map_h: usize,
+        thresh: f32,
+        box_thresh: f32,
+        unclip_ratio: f32,
+    ) -> Vec<DetBox> {
+        let total = map_w * map_h;
+        let mut visited = vec![false; total];
+        let mut queue = VecDeque::new();
+        let mut raw_boxes: Vec<DetBox> = Vec::new();
+
+        for y in 0..map_h {
+            for x in 0..map_w {
+                let start = y * map_w + x;
+                if visited[start] || prob[start] <= thresh {
+                    continue;
+                }
+                visited[start] = true;
+                queue.clear();
+                queue.push_back((x, y));
+
+                let mut min_x = x;
+                let mut max_x = x;
+                let mut min_y = y;
+                let mut max_y = y;
+                let mut score_sum = 0.0f32;
+                let mut count = 0usize;
+
+                while let Some((cx, cy)) = queue.pop_front() {
+                    let p = prob[cy * map_w + cx];
+                    score_sum += p;
+                    count += 1;
+                    if cx < min_x {
+                        min_x = cx;
+                    }
+                    if cx > max_x {
+                        max_x = cx;
+                    }
+                    if cy < min_y {
+                        min_y = cy;
+                    }
+                    if cy > max_y {
+                        max_y = cy;
+                    }
+
+                    if cx > 0 {
+                        let ni = cy * map_w + (cx - 1);
+                        if !visited[ni] && prob[ni] > thresh {
+                            visited[ni] = true;
+                            queue.push_back((cx - 1, cy));
+                        }
+                    }
+                    if cx + 1 < map_w {
+                        let ni = cy * map_w + (cx + 1);
+                        if !visited[ni] && prob[ni] > thresh {
+                            visited[ni] = true;
+                            queue.push_back((cx + 1, cy));
+                        }
+                    }
+                    if cy > 0 {
+                        let ni = (cy - 1) * map_w + cx;
+                        if !visited[ni] && prob[ni] > thresh {
+                            visited[ni] = true;
+                            queue.push_back((cx, cy - 1));
+                        }
+                    }
+                    if cy + 1 < map_h {
+                        let ni = (cy + 1) * map_w + cx;
+                        if !visited[ni] && prob[ni] > thresh {
+                            visited[ni] = true;
+                            queue.push_back((cx, cy + 1));
+                        }
+                    }
+                }
+
+                let bw = (max_x - min_x + 1) as f32;
+                let bh = (max_y - min_y + 1) as f32;
+                if count < 5 || bw < 2.0 || bh < 2.0 {
+                    continue;
+                }
+                let avg_score = score_sum / count as f32;
+                if avg_score < box_thresh {
+                    continue;
+                }
+
+                // DBNet unclip expansion only for the recognizer crop; preserve tight height for font sizing
+                let area = bw * bh;
+                let perimeter = 2.0 * (bw + bh);
+                let dist = (area * unclip_ratio / perimeter.max(1.0))
+                    .min(bh * 0.95)
+                    .max(1.5);
+                let pad_y = (dist * 0.85).min(bh * 0.65).max(1.0);
+                raw_boxes.push(DetBox {
+                    x0: (min_x as f32 - dist).max(0.0),
+                    y0: (min_y as f32 - pad_y).max(0.0),
+                    x1: (max_x as f32 + 1.0 + dist).min(map_w as f32),
+                    y1: (max_y as f32 + 1.0 + pad_y).min(map_h as f32),
+                    raw_y0: min_y as f32,
+                    raw_y1: (max_y + 1) as f32,
+                    tight_h_sum: bh,
+                    tight_h_count: 1,
+                });
             }
-
-            let env = ort::init().build().map_err(|e| anyhow::anyhow!("{e}"))?;
-
-            let build_session = |path: &Path| -> Result<Session> {
-                let builder = Session::builder(&env).map_err(|e| anyhow::anyhow!("{e}"))?;
-                let mut builder = if use_gpu {
-                    builder
-                        .with_execution_providers([
-                            ep::DirectML::default().build(),
-                            ep::CPU::default().build(),
-                        ])
-                        .map_err(|e| anyhow::anyhow!("{e}"))?
-                } else {
-                    builder
-                        .with_execution_providers([ep::CPU::default().build()])
-                        .map_err(|e| anyhow::anyhow!("{e}"))?
-                };
-                builder
-                    .commit_from_file(path)
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-            };
-
-            let det_session = build_session(&det_path).context("Load det.onnx")?;
-            let rec_session = build_session(&rec_path).context("Load rec.onnx")?;
-            let keys_raw = std::fs::read_to_string(&keys_path).context("Read ppocr_keys.txt")?;
-            let mut keys = vec!["blank".to_string()];
-            for line in keys_raw.lines() {
-                keys.push(line.to_string());
-            }
-            keys.push(" ".to_string());
-
-            *guard = Some(PpOcrPipeline {
-                det_session,
-                rec_session,
-                keys,
-                use_gpu,
-                variant: variant.to_string(),
-            });
         }
-        drop(guard);
-        Ok(lock)
+
+        // Merge horizontally adjacent word boxes on the same line
+        raw_boxes.sort_by(|a, b| {
+            let cy_a = (a.y0 + a.y1) * 0.5;
+            let cy_b = (b.y0 + b.y1) * 0.5;
+            cy_a.partial_cmp(&cy_b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.x0.partial_cmp(&b.x0).unwrap_or(std::cmp::Ordering::Equal))
+        });
+
+        let mut merged: Vec<DetBox> = Vec::new();
+        for b in raw_boxes {
+            let bh = (b.raw_y1 - b.raw_y0).max(1.0);
+            let mut did_merge = false;
+            for m in merged.iter_mut().rev().take(8) {
+                let mh = (m.raw_y1 - m.raw_y0).max(1.0);
+                let overlap_y = (m.raw_y1.min(b.raw_y1) - m.raw_y0.max(b.raw_y0)).max(0.0);
+                let min_h = bh.min(mh);
+                let max_h = bh.max(mh);
+                let gap_x = if b.x0 >= m.x1 {
+                    b.x0 - m.x1
+                } else if m.x0 >= b.x1 {
+                    m.x0 - b.x1
+                } else {
+                    0.0
+                };
+                if overlap_y >= min_h * 0.55 && max_h <= min_h * 1.7 && gap_x <= min_h * 1.2 {
+                    m.x0 = m.x0.min(b.x0);
+                    m.y0 = m.y0.min(b.y0);
+                    m.x1 = m.x1.max(b.x1);
+                    m.y1 = m.y1.max(b.y1);
+                    m.raw_y0 = m.raw_y0.min(b.raw_y0);
+                    m.raw_y1 = m.raw_y1.max(b.raw_y1);
+                    m.tight_h_sum += b.tight_h_sum;
+                    m.tight_h_count += b.tight_h_count;
+                    did_merge = true;
+                    break;
+                }
+            }
+            if !did_merge {
+                merged.push(b);
+            }
+        }
+
+        merged.sort_by(|a, b| {
+            a.y0.partial_cmp(&b.y0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.x0.partial_cmp(&b.x0).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        merged
+    }
+
+    fn fast_crop_hash(img: &RgbaImage) -> u64 {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        let w = img.width();
+        let h = img.height();
+        for v in [w, h] {
+            hash ^= v as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        let raw = img.as_raw();
+        let step = (raw.len() / 512).max(4) & !3;
+        let mut i = 0;
+        while i + 2 < raw.len() {
+            // Quantize slightly so minor compression/video noise hits cache
+            let r = (raw[i] >> 2) as u64;
+            let g = (raw[i + 1] >> 2) as u64;
+            let b = (raw[i + 2] >> 2) as u64;
+            hash ^= (r << 12) | (g << 6) | b;
+            hash = hash.wrapping_mul(0x100000001b3);
+            i += step;
+        }
+        hash
     }
 
     pub fn run_blocks(
@@ -624,20 +1026,59 @@ mod ppocr {
         models_dir: &str,
         variant: &str,
     ) -> Result<Vec<OcrBlock>> {
-        let lock = get_or_init_pipeline(use_gpu, models_dir, variant)?;
+        let lock = PIPELINE.get_or_init(|| {
+            Mutex::new(PipelineState {
+                pipe: None,
+                last_failure: None,
+            })
+        });
         let mut guard = lock.lock();
-        let pipe = guard.as_mut().context("Pipeline uninitialized")?;
 
-        let w = img.width();
-        let h = img.height();
-        let det_w = ((w + 31) / 32 * 32).max(32) as usize;
-        let det_h = ((h + 31) / 32 * 32).max(32) as usize;
+        let needs_init = match &guard.pipe {
+            Some(p) => p.use_gpu != use_gpu || p.variant != variant,
+            None => true,
+        };
+
+        if needs_init {
+            if let Some((when, ref fv, fg, ref msg)) = guard.last_failure {
+                if fv == variant && fg == use_gpu && when.elapsed() < FAIL_COOLDOWN {
+                    return Err(anyhow::anyhow!("{msg}"));
+                }
+            }
+            match load_pipeline(use_gpu, models_dir, variant) {
+                Ok(p) => {
+                    guard.pipe = Some(p);
+                    guard.last_failure = None;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    guard.last_failure = Some((Instant::now(), variant.to_string(), use_gpu, msg.clone()));
+                    return Err(anyhow::anyhow!("{msg}"));
+                }
+            }
+        }
+
+        let pipe = guard.pipe.as_mut().context("Pipeline uninitialized")?;
+
+        let w = img.width().max(1);
+        let h = img.height().max(1);
+
+        // Keep detector input bounded for DirectML stability on 1080p/1440p frames
+        let max_side_limit = if w.max(h) >= 1280 {
+            if variant == "v6-medium" { 1600.0 } else { 1280.0 }
+        } else {
+            960.0
+        };
+        let scale_limit = (max_side_limit / w.max(h) as f32).min(1.0);
+        let det_w = (((w as f32 * scale_limit).round() as u32 + 31) / 32 * 32).max(32) as usize;
+        let det_h = (((h as f32 * scale_limit).round() as u32 + 31) / 32 * 32).max(32) as usize;
 
         let resized = DynamicImage::ImageRgba8(img.clone())
             .resize_exact(det_w as u32, det_h as u32, FilterType::Triangle)
             .to_rgb8();
 
-        let mean = [0.485f32, 0.456, 0.406];
+        // PP-OCRv6 detector expects BGR channel order normalized with ImageNet mean/std
+        let mean = [0.485f32, 0.456, 0.406]; // B, G, R order matching PaddleX BGR input
         let std = [0.229f32, 0.224, 0.225];
         let plane = det_h * det_w;
         let mut det_vec = vec![0.0f32; 3 * plane];
@@ -646,9 +1087,9 @@ mod ppocr {
             for x in 0..det_w {
                 let p = resized.get_pixel(x as u32, y as u32);
                 let idx = y * det_w + x;
-                det_vec[idx] = (p[0] as f32 / 255.0 - mean[0]) / std[0];
-                det_vec[plane + idx] = (p[1] as f32 / 255.0 - mean[1]) / std[1];
-                det_vec[2 * plane + idx] = (p[2] as f32 / 255.0 - mean[2]) / std[2];
+                det_vec[idx] = (p[2] as f32 / 255.0 - mean[0]) / std[0]; // B
+                det_vec[plane + idx] = (p[1] as f32 / 255.0 - mean[1]) / std[1]; // G
+                det_vec[2 * plane + idx] = (p[0] as f32 / 255.0 - mean[2]) / std[2]; // R
             }
         }
 
@@ -661,189 +1102,144 @@ mod ppocr {
         let (shape, prob_data) = det_outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        if shape.len() < 4 {
+            return Err(anyhow::anyhow!("Unexpected detector output shape: {shape:?}"));
+        }
         let map_h = shape[2] as usize;
         let map_w = shape[3] as usize;
-
-        let mut bands: Vec<(usize, usize)> = Vec::new();
-        let mut in_band = false;
-        let mut band_top = 0usize;
-
-        for y in 0..map_h {
-            let mut row_has_text = false;
-            for x in 0..map_w {
-                if prob_data[y * map_w + x] > 0.3 {
-                    row_has_text = true;
-                    break;
-                }
-            }
-            if row_has_text && !in_band {
-                in_band = true;
-                band_top = y;
-            } else if !row_has_text && in_band {
-                in_band = false;
-                if y - band_top >= 6 {
-                    bands.push((band_top, y));
-                }
-            }
-        }
-        if in_band && map_h - band_top >= 6 {
-            bands.push((band_top, map_h));
-        }
-
-        if bands.is_empty() {
+        if map_h == 0 || map_w == 0 || prob_data.len() < map_h * map_w {
             return Ok(Vec::new());
         }
 
-        // Split each horizontal band into X-clusters and refine Y-lines inside each cluster
-        let mut boxes: Vec<(usize, usize, usize, usize)> = Vec::new();
-        let mut push_refined_cluster = |xs: usize, xe: usize, by0: usize, by1: usize| {
-            let mut y_start: Option<usize> = None;
-            let mut empty_y = 0usize;
-            let mut last_y = by0;
-            for y in by0..by1 {
-                let mut has_px = false;
-                for x in xs..=xe.min(map_w - 1) {
-                    if prob_data[y * map_w + x] > 0.3 {
-                        has_px = true;
-                        break;
-                    }
-                }
-                if has_px {
-                    if y_start.is_none() {
-                        y_start = Some(y);
-                    }
-                    last_y = y + 1;
-                    empty_y = 0;
-                } else if let Some(ys) = y_start {
-                    empty_y += 1;
-                    if empty_y >= 4 {
-                        if last_y > ys + 5 {
-                            boxes.push((xs, ys, xe, last_y));
-                        }
-                        y_start = None;
-                        empty_y = 0;
-                    }
-                }
-            }
-            if let Some(ys) = y_start {
-                if last_y > ys + 5 {
-                    boxes.push((xs, ys, xe, last_y));
-                }
-            }
-        };
-
-        for (by0, by1) in bands {
-            let bh = (by1 - by0).max(8);
-            let x_gap_limit = (bh * 2).clamp(24, 72);
-            let mut x_start: Option<usize> = None;
-            let mut empty_run = 0usize;
-            let mut last_active_x = 0usize;
-
-            for x in 0..map_w {
-                let mut col_has_text = false;
-                for y in by0..by1 {
-                    if prob_data[y * map_w + x] > 0.3 {
-                        col_has_text = true;
-                        break;
-                    }
-                }
-                if col_has_text {
-                    if x_start.is_none() {
-                        x_start = Some(x);
-                    }
-                    last_active_x = x;
-                    empty_run = 0;
-                } else if let Some(xs) = x_start {
-                    empty_run += 1;
-                    if empty_run >= x_gap_limit {
-                        if last_active_x > xs + 6 {
-                            push_refined_cluster(xs, last_active_x, by0, by1);
-                        }
-                        x_start = None;
-                        empty_run = 0;
-                    }
-                }
-            }
-            if let Some(xs) = x_start {
-                if last_active_x > xs + 6 {
-                    push_refined_cluster(xs, last_active_x, by0, by1);
-                }
-            }
+        let boxes = connected_component_boxes(prob_data, map_w, map_h, 0.24, 0.28, 1.75);
+        if boxes.is_empty() {
+            return Ok(Vec::new());
         }
 
         let mut blocks = Vec::new();
         let scale_x = w as f32 / map_w as f32;
         let scale_y = h as f32 / map_h as f32;
 
-        for (bx0, by0, bx1, by1) in boxes {
-            let x0 = ((bx0 as f32 * scale_x) - 5.0).max(0.0) as u32;
-            let y0 = ((by0 as f32 * scale_y) - 5.0).max(0.0) as u32;
-            let x1 = ((bx1 as f32 * scale_x) + 5.0).min(w as f32) as u32;
-            let y1 = ((by1 as f32 * scale_y) + 5.0).min(h as f32) as u32;
+        for b in boxes {
+            let x0 = (b.x0 * scale_x).floor().max(0.0) as u32;
+            let y0 = (b.y0 * scale_y).floor().max(0.0) as u32;
+            let x1 = (b.x1 * scale_x).ceil().min(w as f32) as u32;
+            let y1 = (b.y1 * scale_y).ceil().min(h as f32) as u32;
 
             let cw = x1.saturating_sub(x0).max(8);
             let ch = y1.saturating_sub(y0).max(8);
+            // Skip extreme divider-line aspect ratios that waste GPU memory / trigger DirectML faults
+            if cw > ch.saturating_mul(60) {
+                continue;
+            }
             let cropped = image::imageops::crop_imm(img, x0, y0, cw, ch).to_image();
 
-            let rec_h = 48usize;
-            let rec_w = (((cw as f32 / ch as f32) * rec_h as f32).round() as usize).clamp(16, 1600);
-            let rec_img = DynamicImage::ImageRgba8(cropped)
-                .resize_exact(rec_w as u32, rec_h as u32, FilterType::Triangle)
-                .to_rgb8();
+            let cache_key = fast_crop_hash(&cropped);
+            let clean = if let Some(cached) = pipe.line_cache.get(&cache_key) {
+                cached.clone()
+            } else {
+                let rec_h = 48usize;
+                let raw_rec_w = ((cw as f32 / ch as f32) * rec_h as f32).round() as usize;
+                // Round recognizer width up to multiple of 160 for fast ORT shape reuse
+                let rec_w = (((raw_rec_w.max(16) + 159) / 160) * 160).clamp(160, 1600);
+                let content_w = raw_rec_w.clamp(1, rec_w);
 
-            let rec_plane = rec_h * rec_w;
-            let mut rec_vec = vec![0.0f32; 3 * rec_plane];
-            for y in 0..rec_h {
-                for x in 0..rec_w {
-                    let p = rec_img.get_pixel(x as u32, y as u32);
-                    let idx = y * rec_w + x;
-                    rec_vec[idx] = (p[0] as f32 / 255.0 - 0.5) / 0.5;
-                    rec_vec[rec_plane + idx] = (p[1] as f32 / 255.0 - 0.5) / 0.5;
-                    rec_vec[2 * rec_plane + idx] = (p[2] as f32 / 255.0 - 0.5) / 0.5;
-                }
-            }
+                let rec_img = DynamicImage::ImageRgba8(cropped)
+                    .resize_exact(content_w as u32, rec_h as u32, FilterType::Triangle)
+                    .to_rgb8();
 
-            let rec_tensor = Tensor::from_array(([1usize, 3, rec_h, rec_w], rec_vec))
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let rec_out = pipe
-                .rec_session
-                .run(ort::inputs![rec_tensor])
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let (lshape, logits) = rec_out[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let steps = lshape[1] as usize;
-            let classes = lshape[2] as usize;
-
-            let mut decoded = String::new();
-            let mut prev_idx = 0usize;
-            for t in 0..steps {
-                let mut best_idx = 0usize;
-                let mut best_val = f32::NEG_INFINITY;
-                for c in 0..classes {
-                    let v = logits[t * classes + c];
-                    if v > best_val {
-                        best_val = v;
-                        best_idx = c;
+                let rec_plane = rec_h * rec_w;
+                let mut rec_vec = vec![0.0f32; 3 * rec_plane];
+                for y in 0..rec_h {
+                    for x in 0..content_w {
+                        let p = rec_img.get_pixel(x as u32, y as u32);
+                        let idx = y * rec_w + x;
+                        // BGR channel order normalized to [-1, 1]
+                        rec_vec[idx] = (p[2] as f32 / 255.0 - 0.5) / 0.5; // B
+                        rec_vec[rec_plane + idx] = (p[1] as f32 / 255.0 - 0.5) / 0.5; // G
+                        rec_vec[2 * rec_plane + idx] = (p[0] as f32 / 255.0 - 0.5) / 0.5; // R
                     }
                 }
-                if best_idx != 0 && best_idx != prev_idx {
-                    if let Some(ch_str) = pipe.keys.get(best_idx) {
-                        decoded.push_str(ch_str);
-                    }
+
+                let rec_tensor = Tensor::from_array(([1usize, 3, rec_h, rec_w], rec_vec))
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let rec_out = pipe
+                    .rec_session
+                    .run(ort::inputs![rec_tensor])
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let (lshape, logits) = rec_out[0]
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                if lshape.len() < 3 {
+                    continue;
                 }
-                prev_idx = best_idx;
-            }
-            let clean = decoded.trim();
+                let steps = lshape[1] as usize;
+                let classes = lshape[2] as usize;
+
+                let mut decoded = String::new();
+                let mut prev_idx = 0usize;
+                let mut conf_sum = 0.0f32;
+                let mut conf_count = 0usize;
+                let mut is_prob = true;
+                for t in 0..steps {
+                    let mut best_idx = 0usize;
+                    let mut best_val = f32::NEG_INFINITY;
+                    for c in 0..classes {
+                        let v = logits[t * classes + c];
+                        if v > best_val {
+                            best_val = v;
+                            best_idx = c;
+                        }
+                    }
+                    if best_val < 0.0 || best_val > 1.01 {
+                        is_prob = false;
+                    }
+                    if best_idx != 0 && best_idx != prev_idx {
+                        if let Some(ch_str) = pipe.keys.get(best_idx) {
+                            let is_junk = ch_str.chars().any(|c| c == '\u{FFFD}' || c.is_control());
+                            if !is_junk {
+                                decoded.push_str(ch_str);
+                                if !ch_str.trim().is_empty() {
+                                    conf_sum += best_val;
+                                    conf_count += 1;
+                                }
+                            }
+                        }
+                    }
+                    prev_idx = best_idx;
+                }
+                let trimmed = decoded.trim().to_string();
+                let single_ui_glyph = matches!(
+                    trimmed.as_str(),
+                    "O" | "o" | "0" | "V" | "v" | "I" | "l" | "|" | "_" | "-" | "•" | "·" | "○" | "●" | "□" | "■" | "△" | "▽" | "◇"
+                );
+                let low_conf = is_prob
+                    && conf_count > 0
+                    && ((conf_sum / conf_count as f32) < 0.45
+                        || (trimmed.chars().count() == 1 && (conf_sum / conf_count as f32) < 0.85));
+                let result_text = if low_conf || single_ui_glyph {
+                    String::new()
+                } else {
+                    trimmed
+                };
+                if pipe.line_cache.len() >= MAX_LINE_CACHE {
+                    pipe.line_cache.clear();
+                }
+                pipe.line_cache.insert(cache_key, result_text.clone());
+                result_text
+            };
+
             if !clean.is_empty() {
-                let content_w = (w as f32 - 32.0).max(1.0);
-                let content_h = (h as f32 - 32.0).max(1.0);
+                let tight_line_px = (b.tight_h_sum / b.tight_h_count.max(1) as f32) * scale_y;
+                let tight_y0_px = b.raw_y0 * scale_y;
+                let tight_h_norm = (tight_line_px / h as f32).clamp(0.005, 0.12);
                 blocks.push(OcrBlock {
-                    text: clean.to_string(),
-                    x_norm: ((x0 as f32 - 16.0) / content_w).clamp(0.0, 0.98),
-                    y_norm: ((y0 as f32 - 16.0) / content_h).clamp(0.0, 0.98),
-                    w_norm: (cw as f32 / content_w).clamp(0.01, 1.0),
-                    h_norm: (ch as f32 / content_h).clamp(0.005, 1.0),
+                    text: clean,
+                    x_norm: (x0 as f32 / w as f32).clamp(0.0, 0.98),
+                    y_norm: (tight_y0_px / h as f32).clamp(0.0, 0.98),
+                    w_norm: (cw as f32 / w as f32).clamp(0.01, 1.0),
+                    h_norm: tight_h_norm,
+                    line_h_norm: tight_h_norm,
                 });
             }
         }

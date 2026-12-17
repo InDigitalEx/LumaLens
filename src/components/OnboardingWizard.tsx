@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
@@ -7,13 +7,19 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
+  ExternalLink,
+  EyeOff,
   Globe,
   Keyboard,
   Layers,
+  Maximize2,
+  Settings2,
   Sparkles,
   X,
+  Zap,
 } from "lucide-react";
 import {
   AppConfig,
@@ -25,9 +31,21 @@ import {
 } from "../types/config";
 import { TRANSLATION_LANGUAGES, UI_LANGUAGES } from "../i18n/translations";
 import { UI_THEMES } from "../presets/visualPresets";
+import {
+  GEMINI_MODEL_OPTIONS,
+  GROQ_MODEL_OPTIONS,
+  LLM_PROMPT_PRESETS,
+  OLLAMA_MODEL_OPTIONS,
+  OPENAI_MODEL_OPTIONS,
+  OPENROUTER_MODEL_OPTIONS,
+  detectActivePromptPreset,
+  supportsLlmPrompt,
+  withCurrentModel,
+} from "../presets/llmPresets";
 import { HotkeyInput } from "./HotkeyInput";
 import { ModelDownloadModal } from "./ModelDownloadModal";
 import { CustomSelect } from "./CustomSelect";
+import { ToggleSwitch } from "./ToggleSwitch";
 
 export interface TranslatorMeta {
   id: TranslatorEngine;
@@ -44,6 +62,10 @@ export interface TranslatorMeta {
   economy: number;
   stepsRu?: string[];
   stepsEn?: string[];
+  guideUrl?: string;
+  guideLabelRu?: string;
+  guideLabelEn?: string;
+  copyCmd?: string;
 }
 
 export const TRANSLATOR_INFO: TranslatorMeta[] = [
@@ -60,6 +82,60 @@ export const TRANSLATOR_INFO: TranslatorMeta[] = [
     speed: 5,
     quality: 3,
     economy: 5,
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter (Free AI)",
+    isPaid: false,
+    badgeRu: "Бесплатно · API",
+    badgeEn: "Free · API",
+    descRu: "Единый шлюз к десяткам бесплатных нейросетей (Gemma 4, Nemotron, авто-роутер).",
+    prosRu: "Без карты! Модель openrouter/free сама выбирает доступную бесплатную нейросеть.",
+    descEn: "Single gateway to free AI models (Gemma 4, Nemotron, auto-router).",
+    prosEn: "No credit card needed! openrouter/free auto-picks an available free model.",
+    speed: 4,
+    quality: 5,
+    economy: 5,
+    stepsRu: [
+      "Зарегистрируйтесь на openrouter.ai (карта не нужна).",
+      "Откройте раздел «Keys» и создайте новый API-ключ (начинается с sk-or-).",
+      "Вставьте ключ ниже и оставьте модель openrouter/free или выберите другую :free модель.",
+    ],
+    stepsEn: [
+      "Sign up at openrouter.ai (no credit card required).",
+      "Open Keys and create a new API key (starts with sk-or-).",
+      "Paste the key below and keep openrouter/free or pick any :free model.",
+    ],
+    guideUrl: "https://openrouter.ai/keys",
+    guideLabelRu: "Получить ключ OpenRouter",
+    guideLabelEn: "Get OpenRouter Key",
+  },
+  {
+    id: "groq",
+    name: "Groq (Free · Ultra-Fast)",
+    isPaid: false,
+    badgeRu: "Бесплатно · Супербыстрый",
+    badgeEn: "Free · Ultra-Fast",
+    descRu: "Молниеносные облачные LPU-серверы с щедрым бесплатным тарифом (Llama, Qwen3).",
+    prosRu: "500+ токенов/сек, без карты, отлично подходит для оверлея в реальном времени.",
+    descEn: "Blazing-fast LPU cloud inference with a generous free tier (Llama, Qwen3).",
+    prosEn: "500+ tok/s, no card needed, ideal for real-time game overlays.",
+    speed: 5,
+    quality: 4,
+    economy: 5,
+    stepsRu: [
+      "Войдите на console.groq.com (карта не нужна).",
+      "Перейдите в «API Keys» и нажмите «Create API Key».",
+      "Вставьте ключ ниже — для максимального лимита (14 400 запросов/день) подходит llama-3.1-8b-instant.",
+    ],
+    stepsEn: [
+      "Sign in at console.groq.com (no credit card required).",
+      "Go to API Keys and click Create API Key.",
+      "Paste the key below — llama-3.1-8b-instant offers 14,400 free requests/day.",
+    ],
+    guideUrl: "https://console.groq.com/keys",
+    guideLabelRu: "Получить ключ Groq",
+    guideLabelEn: "Get Groq Key",
   },
   {
     id: "ollama",
@@ -84,6 +160,10 @@ export const TRANSLATOR_INFO: TranslatorMeta[] = [
       "Open terminal and run: ollama run qwen2.5:7b",
       "Keep Ollama running in background — LumaLens connects automatically.",
     ],
+    guideUrl: "https://ollama.com/download",
+    guideLabelRu: "Скачать Ollama",
+    guideLabelEn: "Download Ollama",
+    copyCmd: "ollama run qwen2.5:7b",
   },
   {
     id: "gemini",
@@ -108,6 +188,9 @@ export const TRANSLATOR_INFO: TranslatorMeta[] = [
       "Sign in and click 'Get API key' → 'Create API key'.",
       "Copy the key (includes a generous free tier) and paste it below.",
     ],
+    guideUrl: "https://aistudio.google.com/app/apikey",
+    guideLabelRu: "Открыть Google AI Studio",
+    guideLabelEn: "Open Google AI Studio",
   },
   {
     id: "deepl",
@@ -132,6 +215,9 @@ export const TRANSLATOR_INFO: TranslatorMeta[] = [
       "Open Account → API Keys in your DeepL profile.",
       "Copy your Authentication Key (ends with :fx for the free tier).",
     ],
+    guideUrl: "https://www.deepl.com/pro-api",
+    guideLabelRu: "Открыть DeepL API",
+    guideLabelEn: "Open DeepL API",
   },
   {
     id: "google_cloud",
@@ -156,6 +242,9 @@ export const TRANSLATOR_INFO: TranslatorMeta[] = [
       "Enable 'Cloud Translation API'.",
       "Create an API Key under 'APIs & Services → Credentials' and paste it here.",
     ],
+    guideUrl: "https://console.cloud.google.com/apis/credentials",
+    guideLabelRu: "Открыть Google Cloud",
+    guideLabelEn: "Open Google Cloud",
   },
   {
     id: "openai",
@@ -180,6 +269,9 @@ export const TRANSLATOR_INFO: TranslatorMeta[] = [
       "Add credits in Billing (minimum $5).",
       "Click 'Create new secret key' and paste it below.",
     ],
+    guideUrl: "https://platform.openai.com/api-keys",
+    guideLabelRu: "Открыть OpenAI API Keys",
+    guideLabelEn: "Open OpenAI API Keys",
   },
 ];
 
@@ -215,6 +307,9 @@ export function OnboardingWizard({
   const [downloading, setDownloading] = useState(false);
   const [dlProgress, setDlProgress] = useState<ModelDownloadProgress | null>(null);
   const [dlError, setDlError] = useState("");
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const TOTAL_STEPS = 8;
 
   const isRu = config.uiLanguage === "ru";
   const theme = UI_THEMES[config.uiTheme] || UI_THEMES.glass;
@@ -307,7 +402,7 @@ export function OnboardingWizard({
         </div>
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-1.5">
-            {[0, 1, 2, 3, 4, 5].map((i) => (
+            {Array.from({ length: TOTAL_STEPS }).map((_, i) => (
               <div
                 key={i}
                 className={`h-1.5 rounded-full transition-all duration-300 ${
@@ -332,29 +427,42 @@ export function OnboardingWizard({
       </div>
 
       {/* Current Mode & Pipeline Bar */}
-      <div className="px-6 py-2 bg-black/25 border-b border-white/10 flex items-center justify-between text-[11px] text-slate-300">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="opacity-60">{isRu ? "Текущий режим:" : "Current setup:"}</span>
-          <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 text-cyan-300 font-semibold">
+      <div className="px-6 py-2 bg-black/30 border-b border-white/10 flex items-center justify-between gap-2 text-[11px] text-slate-300 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="opacity-55 mr-0.5">{isRu ? "Текущий режим:" : "Current setup:"}</span>
+          <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 font-semibold">
             {config.translationMode === "auto"
               ? isRu ? "Авто (Реалтайм)" : "Auto"
               : config.translationMode === "hotkey"
                 ? isRu ? "По кнопке" : "Hotkey"
                 : isRu ? "Удержание" : "Hold"}
           </span>
-          <span className="opacity-40">•</span>
-          <span className="font-mono text-white/90">{config.sourceLang.toUpperCase()} → {config.targetLang.toUpperCase()}</span>
-          <span className="opacity-40">•</span>
-          <span className="text-violet-300 font-medium">
-            {config.ocrEngine === "onnx_server" ? "PP-OCRv4 HD" : config.ocrEngine === "onnx_directml" ? "PP-OCRv4" : "Windows OCR"}
+          <span className="opacity-35">•</span>
+          <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/15 font-mono text-white/90 font-medium">
+            {config.sourceLang.toUpperCase()} → {config.targetLang.toUpperCase()}
           </span>
-          <span className="opacity-40">•</span>
-          <span className="text-emerald-300 font-medium">
+          <span className="opacity-35">→</span>
+          <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-400/30 text-violet-300 font-medium">
+            {config.ocrEngine === "onnx_server" ? "PP-OCRv6 Medium HD" : config.ocrEngine === "onnx_directml" ? "PP-OCRv6 Small" : "Windows OCR"}
+          </span>
+          <span className="opacity-35">→</span>
+          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-medium">
             {selectedTr?.name || config.translatorEngine}
           </span>
+          {supportsLlmPrompt(config.translatorEngine) && (() => {
+            const activePreset = detectActivePromptPreset(config.llmPrompt);
+            return (
+              <span
+                title={isRu ? `Промпт: ${activePreset.labelRu}` : `Prompt: ${activePreset.labelEn}`}
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-medium ${activePreset.pillClass}`}
+              >
+                {isRu ? activePreset.shortRu : activePreset.shortEn}
+              </span>
+            );
+          })()}
         </div>
-        <span className="text-[10px] opacity-55">
-          {isRu ? `Шаг ${step + 1} из 6` : `Step ${step + 1} of 6`}
+        <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] text-slate-300/80 font-medium shrink-0">
+          {isRu ? `Шаг ${step + 1} из ${TOTAL_STEPS}` : `Step ${step + 1} of ${TOTAL_STEPS}`}
         </span>
       </div>
 
@@ -511,6 +619,57 @@ export function OnboardingWizard({
                   ))}
                 </div>
               </div>
+
+              <div className={`${theme.panel} p-5 space-y-3`}>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Zap className="w-4 h-4 text-emerald-300" />
+                      {isRu
+                        ? "Моментальное скрытие при исчезновении текста"
+                        : "Instant hide when text disappears"}
+                    </div>
+                    <div className="text-[11px] opacity-65 mt-0.5">
+                      {isRu
+                        ? "Сразу убирает перевод при смене окна или закрытии игры (с защитой от мерцания в 2 кадра)."
+                        : "Clears translations right away when switching windows (with 2-frame anti-flicker)."}
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={config.instantHide ?? true}
+                    onChange={(v) => onSave({ ...config, instantHide: v })}
+                  />
+                </div>
+
+                <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold opacity-85">
+                    <EyeOff className="w-4 h-4 text-cyan-300" />
+                    {isRu ? "Автоскрытие по таймеру:" : "Auto-hide timer:"}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { val: 0, label: isRu ? "Выкл" : "Off" },
+                      { val: 3, label: "3s" },
+                      { val: 6, label: "6s" },
+                      { val: 10, label: "10s" },
+                      { val: 15, label: "15s" },
+                    ].map((preset) => (
+                      <button
+                        key={preset.val}
+                        type="button"
+                        onClick={() => onSave({ ...config, autoHideSeconds: preset.val })}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                          config.autoHideSeconds === preset.val
+                            ? "border-cyan-400 bg-cyan-500/20 text-white"
+                            : "border-white/10 bg-black/25 opacity-70 hover:opacity-100"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </motion.div>
           )}
 
@@ -548,10 +707,10 @@ export function OnboardingWizard({
                   },
                   {
                     id: "onnx_directml" as OcrEngine,
-                    title: "PP-OCRv4 Fast",
+                    title: "PP-OCRv6 Small",
                     badge: mobileStatus?.installed
                       ? isRu ? "Установлен" : "Installed"
-                      : "~15 MB",
+                      : "~30 MB",
                     desc: isRu
                       ? "Быстрая нейросеть для игр. Хорошо читает обводку, тени и субтитры на GPU."
                       : "Fast neural OCR for games. Great with outlines, shadows, and subtitles.",
@@ -562,10 +721,10 @@ export function OnboardingWizard({
                   },
                   {
                     id: "onnx_server" as OcrEngine,
-                    title: "PP-OCRv4 HD",
+                    title: "PP-OCRv6 Medium HD",
                     badge: serverStatus?.installed
                       ? isRu ? "Установлен" : "Installed"
-                      : "~203 MB",
+                      : "~132 MB",
                     desc: isRu
                       ? "Тяжеловесная HD-нейросеть: максимальная точность для сложных шрифтов и мелкого HUD."
                       : "Heavyweight HD neural model: peak accuracy on tough fonts and tiny HUD.",
@@ -690,46 +849,203 @@ export function OnboardingWizard({
                   animate={{ opacity: 1, y: 0 }}
                   className={`${theme.panel} p-3.5 space-y-2 border-amber-400/30`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-xs font-semibold text-amber-200 flex items-center gap-1.5">
                       <BookOpen className="w-3.5 h-3.5" />
                       {isRu
-                        ? `Как подключить ${selectedTr.name}:`
-                        : `How to set up ${selectedTr.name}:`}
+                        ? `Как подключить ${selectedTr.name}`
+                        : `How to set up ${selectedTr.name}`}
                     </span>
+                    {selectedTr.guideUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          invoke("open_external_url", { url: selectedTr.guideUrl }).catch(() => {})
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-[11px] font-semibold text-amber-100 transition"
+                      >
+                        <span>{isRu ? selectedTr.guideLabelRu : selectedTr.guideLabelEn}</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
-                  <ol className="list-decimal list-inside text-[11px] opacity-80 space-y-0.5">
+                  <ol className="space-y-1.5 text-[11px] text-slate-200/90">
                     {(isRu ? selectedTr.stepsRu : selectedTr.stepsEn)?.map((s, idx) => (
-                      <li key={idx}>{s}</li>
+                      <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                        <span className="shrink-0 w-4 h-4 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold flex items-center justify-center mt-0.5">
+                          {idx + 1}
+                        </span>
+                        <span>{s}</span>
+                      </li>
                     ))}
                   </ol>
+                  {selectedTr.copyCmd && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-black/50 border border-white/15">
+                      <code className="text-[11px] font-mono text-cyan-300 truncate">
+                        {selectedTr.copyCmd}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(selectedTr.copyCmd || "").catch(() => {});
+                          setCopiedCmd(true);
+                          setTimeout(() => setCopiedCmd(false), 1800);
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-medium text-white transition"
+                      >
+                        {copiedCmd ? (
+                          <>
+                            <CheckCircle2 className="w-3 h-3 text-emerald-300" />
+                            <span>{isRu ? "Скопировано" : "Copied"}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>{isRu ? "Копировать" : "Copy"}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
                   {config.translatorEngine === "gemini" && (
-                    <input
-                      type="password"
-                      placeholder="Gemini API Key"
-                      value={config.apiKeys.geminiKey}
-                      onChange={(e) =>
-                        onSave({
-                          ...config,
-                          apiKeys: { ...config.apiKeys, geminiKey: e.target.value },
-                        })
-                      }
-                      className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
-                    />
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        placeholder="Gemini API Key"
+                        value={config.apiKeys.geminiKey}
+                        onChange={(e) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, geminiKey: e.target.value },
+                          })
+                        }
+                        className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
+                      />
+                      <CustomSelect
+                        theme={config.uiTheme}
+                        size="sm"
+                        value={config.apiKeys.geminiModel || "gemini-3.5-flash-lite"}
+                        onChange={(val) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, geminiModel: val },
+                          })
+                        }
+                        options={withCurrentModel(GEMINI_MODEL_OPTIONS, config.apiKeys.geminiModel)}
+                      />
+                    </div>
                   )}
                   {config.translatorEngine === "openai" && (
-                    <input
-                      type="password"
-                      placeholder="OpenAI API Key"
-                      value={config.apiKeys.openaiKey}
-                      onChange={(e) =>
-                        onSave({
-                          ...config,
-                          apiKeys: { ...config.apiKeys, openaiKey: e.target.value },
-                        })
-                      }
-                      className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
-                    />
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        placeholder="OpenAI API Key"
+                        value={config.apiKeys.openaiKey}
+                        onChange={(e) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, openaiKey: e.target.value },
+                          })
+                        }
+                        className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
+                      />
+                      <CustomSelect
+                        theme={config.uiTheme}
+                        size="sm"
+                        value={config.apiKeys.openaiModel || "gpt-4o-mini"}
+                        onChange={(val) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, openaiModel: val },
+                          })
+                        }
+                        options={withCurrentModel(OPENAI_MODEL_OPTIONS, config.apiKeys.openaiModel)}
+                      />
+                    </div>
+                  )}
+                  {config.translatorEngine === "openrouter" && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        placeholder="OpenRouter API Key (sk-or-...)"
+                        value={config.apiKeys.openrouterKey || ""}
+                        onChange={(e) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, openrouterKey: e.target.value },
+                          })
+                        }
+                        className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
+                      />
+                      <CustomSelect
+                        theme={config.uiTheme}
+                        size="sm"
+                        value={config.apiKeys.openrouterModel || "openrouter/free"}
+                        onChange={(val) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, openrouterModel: val },
+                          })
+                        }
+                        options={withCurrentModel(OPENROUTER_MODEL_OPTIONS, config.apiKeys.openrouterModel)}
+                      />
+                    </div>
+                  )}
+                  {config.translatorEngine === "groq" && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        placeholder="Groq API Key (gsk_...)"
+                        value={config.apiKeys.groqKey || ""}
+                        onChange={(e) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, groqKey: e.target.value },
+                          })
+                        }
+                        className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
+                      />
+                      <CustomSelect
+                        theme={config.uiTheme}
+                        size="sm"
+                        value={config.apiKeys.groqModel || "llama-3.1-8b-instant"}
+                        onChange={(val) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, groqModel: val },
+                          })
+                        }
+                        options={withCurrentModel(GROQ_MODEL_OPTIONS, config.apiKeys.groqModel)}
+                      />
+                    </div>
+                  )}
+                  {config.translatorEngine === "ollama" && (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        placeholder="http://localhost:11434"
+                        value={config.apiKeys.ollamaUrl}
+                        onChange={(e) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, ollamaUrl: e.target.value },
+                          })
+                        }
+                        className="w-full bg-black/40 border border-white/15 rounded-lg px-3 py-1.5 text-xs"
+                      />
+                      <CustomSelect
+                        theme={config.uiTheme}
+                        size="sm"
+                        value={config.apiKeys.ollamaModel || "qwen2.5:7b"}
+                        onChange={(val) =>
+                          onSave({
+                            ...config,
+                            apiKeys: { ...config.apiKeys, ollamaModel: val },
+                          })
+                        }
+                        options={withCurrentModel(OLLAMA_MODEL_OPTIONS, config.apiKeys.ollamaModel)}
+                      />
+                    </div>
                   )}
                   {config.translatorEngine === "deepl" && (
                     <input
@@ -764,12 +1080,189 @@ export function OnboardingWizard({
                   )}
                 </motion.div>
               )}
+
+              {/* LLM Prompt Presets (only for Gemini / OpenAI / Ollama) */}
+              {supportsLlmPrompt(config.translatorEngine) && (() => {
+                const activePreset = detectActivePromptPreset(config.llmPrompt);
+                return (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className={`${theme.panel} p-3.5 space-y-2.5 border-cyan-400/25`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-white/90">
+                        {isRu ? "Стиль / промпт перевода" : "Translation Prompt Preset"}
+                      </span>
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-md border font-medium ${activePreset.pillClass}`}
+                      >
+                        {isRu ? activePreset.labelRu : activePreset.labelEn}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {LLM_PROMPT_PRESETS.map((preset) => {
+                        const isActive = activePreset.id === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => onSave({ ...config, llmPrompt: preset.prompt })}
+                            className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition ${
+                              isActive ? preset.activeBtnClass : preset.btnClass
+                            }`}
+                          >
+                            {isRu ? preset.labelRu : preset.labelEn}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => promptTextareaRef.current?.focus()}
+                        className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition ${
+                          activePreset.id === "custom"
+                            ? "bg-slate-500/30 text-white border-slate-300/60 ring-1 ring-slate-300/40"
+                            : "bg-white/5 hover:bg-white/10 opacity-75 hover:opacity-100 border-white/10"
+                        }`}
+                      >
+                        {isRu ? "Свой" : "Custom"}
+                      </button>
+                    </div>
+                    <textarea
+                      ref={promptTextareaRef}
+                      rows={2}
+                      value={config.llmPrompt || ""}
+                      onChange={(e) => onSave({ ...config, llmPrompt: e.target.value })}
+                      placeholder={
+                        isRu
+                          ? "Оставьте пустым — используется «Игровой (универсальный)»."
+                          : "Leave empty to use Gaming (General)."
+                      }
+                      className="w-full bg-black/40 border border-white/15 focus:border-cyan-400/60 rounded-lg px-3 py-1.5 text-[11px] leading-relaxed outline-none resize-y transition"
+                    />
+                  </motion.div>
+                );
+              })()}
             </motion.div>
           )}
 
           {step === 4 && (
             <motion.div
-              key="step4-hotkeys"
+              key="step4-display"
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              className="max-w-2xl mx-auto w-full space-y-4"
+            >
+              <div>
+                <h2 className="text-xl font-bold flex items-center gap-2">
+                  <Maximize2 className="w-5 h-5 text-cyan-300" />
+                  {isRu ? "Режим отображения и области экрана" : "Display Mode & Layout"}
+                </h2>
+                <p className="text-xs opacity-70 mt-1">
+                  {isRu
+                    ? "Выберите, переводить ли весь экран сразу или только выделенные области (субтитры, диалоги, интерфейс)."
+                    : "Choose between translating the whole screen or dedicated zones."}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => onSave({ ...config, fullScreenMode: false })}
+                  className={`p-4 rounded-xl border text-left transition space-y-1.5 ${
+                    !config.fullScreenMode
+                      ? "!border-cyan-400 ring-2 ring-cyan-400/35 !bg-cyan-500/15"
+                      : "border-white/10 bg-black/25 opacity-75 hover:opacity-100"
+                  }`}
+                >
+                  <div className="text-xs font-bold flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-cyan-300" />
+                    {isRu ? "Отдельные зоны" : "Separate Zones"}
+                  </div>
+                  <div className="text-[11px] opacity-70 leading-relaxed">
+                    {isRu
+                      ? "Максимальная скорость и точность: OCR сканирует только нужные прямоугольники на экране."
+                      : "Fastest & most accurate: OCR scans only selected regions."}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSave({ ...config, fullScreenMode: true })}
+                  className={`p-4 rounded-xl border text-left transition space-y-1.5 ${
+                    config.fullScreenMode
+                      ? "!border-cyan-400 ring-2 ring-cyan-400/35 !bg-cyan-500/15"
+                      : "border-white/10 bg-black/25 opacity-75 hover:opacity-100"
+                  }`}
+                >
+                  <div className="text-xs font-bold flex items-center gap-2">
+                    <Maximize2 className="w-4 h-4 text-violet-300" />
+                    {isRu ? "Весь экран (поверх текста)" : "Full Screen (In-Place)"}
+                  </div>
+                  <div className="text-[11px] opacity-70 leading-relaxed">
+                    {isRu
+                      ? "Автоматически находит и переводит весь текст на экране прямо поверх оригинала."
+                      : "Automatically detects and translates text across the entire screen."}
+                  </div>
+                </button>
+              </div>
+
+              {(() => {
+                const targetZone = config.fullScreenMode ? config.fullScreenZone : config.zones[0];
+                if (!targetZone) return null;
+                const updateTarget = (patch: Partial<typeof targetZone>) => {
+                  if (config.fullScreenMode) {
+                    onSave({ ...config, fullScreenZone: { ...config.fullScreenZone, ...patch } });
+                  } else {
+                    onSave({
+                      ...config,
+                      zones: config.zones.map((z, idx) => (idx === 0 ? { ...z, ...patch } : z)),
+                    });
+                  }
+                };
+                return (
+                  <div className={`${theme.panel} p-4 space-y-3`}>
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <div>
+                        <div className="font-semibold">
+                          {isRu ? "Сохранять расположение строк" : "Preserve text positions"}
+                        </div>
+                        <div className="text-[11px] opacity-65">
+                          {isRu
+                            ? "Выводит каждую переведённую строку на месте оригинала."
+                            : "Places each translated line where the original appears."}
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={targetZone.preserveLayout ?? true}
+                        onChange={(v) => updateTarget({ preserveLayout: v })}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-3 text-xs pt-2.5 border-t border-white/10">
+                      <div>
+                        <div className="font-semibold">
+                          {isRu ? "Адаптивный размер шрифта" : "Adaptive font size"}
+                        </div>
+                        <div className="text-[11px] opacity-65">
+                          {isRu
+                            ? "Автоматически подбирает кегль под высоту исходного текста."
+                            : "Matches translated font size to original text height."}
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={targetZone.adaptiveFontSize ?? true}
+                        onChange={(v) => updateTarget({ adaptiveFontSize: v })}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+            </motion.div>
+          )}
+
+          {step === 5 && (
+            <motion.div
+              key="step5-hotkeys"
               initial={{ opacity: 0, x: 24 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -24 }}
@@ -842,9 +1335,129 @@ export function OnboardingWizard({
             </motion.div>
           )}
 
-          {step === 5 && (
+          {step === 6 && (
             <motion.div
-              key="step5"
+              key="step6-system"
+              initial={{ opacity: 0, x: 24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              className="max-w-2xl mx-auto w-full space-y-4"
+            >
+              <div>
+                <h2 className="text-xl font-bold flex items-center gap-2">
+                  <Settings2 className="w-5 h-5 text-cyan-300" />
+                  {isRu ? "Система и производительность" : "System & Performance"}
+                </h2>
+                <p className="text-xs opacity-70 mt-1">
+                  {isRu
+                    ? "Настройте автозапуск вместе с Windows, поведение окна и баланс скорости/нагрузки."
+                    : "Configure startup with Windows, window behavior, and speed/CPU balance."}
+                </p>
+              </div>
+
+              <div className={`${theme.panel} p-5 space-y-2.5`}>
+                <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs">
+                  <div>
+                    <div className="font-semibold">
+                      {isRu ? "Запускать вместе с Windows" : "Launch on Windows startup"}
+                    </div>
+                    <div className="text-[11px] opacity-60">
+                      {isRu
+                        ? "LumaLens автоматически стартует при входе в систему."
+                        : "Starts LumaLens automatically when you sign in."}
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={config.autoStart}
+                    onChange={(val) => onSave({ ...config, autoStart: val })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs">
+                  <div>
+                    <div className="font-semibold">
+                      {isRu ? "Сворачивать в системный трей" : "Minimize to system tray"}
+                    </div>
+                    <div className="text-[11px] opacity-60">
+                      {isRu
+                        ? "При закрытии окно прячется в трей, а перевод продолжает работать."
+                        : "Closing the window keeps LumaLens running in the tray."}
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={config.minimizeToTray}
+                    onChange={(val) => onSave({ ...config, minimizeToTray: val })}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 text-xs">
+                  <div>
+                    <div className="font-semibold">
+                      {isRu ? "Запускать свёрнутым" : "Start minimized"}
+                    </div>
+                    <div className="text-[11px] opacity-60">
+                      {isRu
+                        ? "Не открывать окно настроек поверх экрана при запуске ПК."
+                        : "Keeps the settings window hidden on startup."}
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={config.startMinimized}
+                    onChange={(val) => onSave({ ...config, startMinimized: val })}
+                  />
+                </div>
+              </div>
+
+              <div className={`${theme.panel} p-5 grid grid-cols-2 gap-4`}>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    {isRu
+                      ? `Интервал сканирования: ${config.scanIntervalMs} мс`
+                      : `Scan Interval: ${config.scanIntervalMs} ms`}
+                  </label>
+                  <input
+                    type="range"
+                    min={40}
+                    max={500}
+                    step={10}
+                    value={config.scanIntervalMs}
+                    onChange={(e) =>
+                      onSave({ ...config, scanIntervalMs: Number(e.target.value) })
+                    }
+                    className="w-full accent-cyan-400"
+                  />
+                  <div className="text-[10px] opacity-60 mt-1">
+                    {isRu ? "Меньше — быстрее реакция в динамичных играх." : "Lower reacts faster in dynamic games."}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5">
+                    {isRu
+                      ? `Порог изменения кадра: ${(config.diffThreshold * 100).toFixed(1)}%`
+                      : `Frame Diff Threshold: ${(config.diffThreshold * 100).toFixed(1)}%`}
+                  </label>
+                  <input
+                    type="range"
+                    min={0.005}
+                    max={0.1}
+                    step={0.005}
+                    value={config.diffThreshold}
+                    onChange={(e) =>
+                      onSave({ ...config, diffThreshold: Number(e.target.value) })
+                    }
+                    className="w-full accent-cyan-400"
+                  />
+                  <div className="text-[10px] opacity-60 mt-1">
+                    {isRu ? "1.5–3% оптимально экономят процессор." : "1.5–3% balances speed and CPU load."}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {step === 7 && (
+            <motion.div
+              key="step7-done"
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
               className="max-w-xl mx-auto text-center space-y-5"
@@ -860,6 +1473,26 @@ export function OnboardingWizard({
                   ? "Вы всегда сможете изменить любые параметры, скачать модели или навести курсор на значок (i) для подсказки."
                   : "You can change any settings later or hover (i) icons for helpful tips."}
               </p>
+
+              <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
+                <span className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/30 text-cyan-200 font-medium">
+                  {config.fullScreenMode
+                    ? isRu ? "Весь экран" : "Full Screen"
+                    : isRu ? "Отдельные зоны" : "Separate Zones"}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 font-medium">
+                  {isRu ? "Моментальное скрытие: " : "Instant hide: "}
+                  {config.instantHide ? (isRu ? "Вкл" : "On") : (isRu ? "Выкл" : "Off")}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-slate-200 font-medium">
+                  {isRu ? "Автозапуск: " : "Autostart: "}
+                  {config.autoStart ? (isRu ? "Вкл" : "On") : (isRu ? "Выкл" : "Off")}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/15 text-slate-200 font-mono">
+                  {config.scanIntervalMs} ms
+                </span>
+              </div>
+
               <div className="flex items-center justify-center gap-3 pt-2">
                 <button
                   onClick={() => finishWizard(true)}
@@ -868,12 +1501,33 @@ export function OnboardingWizard({
                   <Layers className="w-4 h-4" />
                   {isRu ? "Выделить зоны на экране" : "Open Zone Editor"}
                 </button>
-                <button
+                <motion.button
+                  whileHover={{ scale: 1.04, boxShadow: "0 0 24px rgba(34,211,238,0.45)" }}
+                  whileTap={{ scale: 0.96 }}
+                  animate={{
+                    boxShadow: [
+                      "0 0 0px rgba(34,211,238,0.0)",
+                      "0 0 18px rgba(34,211,238,0.35)",
+                      "0 0 0px rgba(34,211,238,0.0)",
+                    ],
+                  }}
+                  transition={{
+                    boxShadow: { repeat: Infinity, duration: 2.2, ease: "easeInOut" },
+                    scale: { type: "spring", stiffness: 420, damping: 24 },
+                  }}
                   onClick={() => finishWizard(false)}
-                  className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs ${theme.accentBg}`}
+                  className={`relative overflow-hidden flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold ${theme.accentBg}`}
                 >
-                  {isRu ? "Открыть настройки LumaLens" : "Go to LumaLens"}
-                </button>
+                  <motion.span
+                    aria-hidden
+                    className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent skew-x-[-20deg]"
+                    animate={{ x: ["0%", "340%"] }}
+                    transition={{ repeat: Infinity, duration: 2.8, ease: "easeInOut", repeatDelay: 0.8 }}
+                  />
+                  <span className="relative z-10">
+                    {isRu ? "Открыть настройки LumaLens" : "Go to LumaLens"}
+                  </span>
+                </motion.button>
               </div>
             </motion.div>
           )}
@@ -892,7 +1546,7 @@ export function OnboardingWizard({
       />
 
       {/* Footer Navigation */}
-      {step < 5 && (
+      {step < TOTAL_STEPS - 1 && (
         <div
           className={`flex items-center justify-between px-6 py-4 border-t ${theme.border}`}
         >
@@ -918,7 +1572,7 @@ export function OnboardingWizard({
               ((config.ocrEngine === "onnx_directml" && !mobileStatus?.installed) ||
                 (config.ocrEngine === "onnx_server" && !serverStatus?.installed))
             }
-            onClick={() => setStep((s) => Math.min(5, s + 1))}
+            onClick={() => setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1))}
             className={`flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs disabled:opacity-40 disabled:cursor-not-allowed ${theme.accentBg}`}
           >
             {isRu ? "Далее" : "Next"}

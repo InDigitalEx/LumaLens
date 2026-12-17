@@ -71,6 +71,38 @@ pub struct ApiKeysConfig {
     pub deepl_key: String,
     pub ollama_url: String,
     pub ollama_model: String,
+    #[serde(default)]
+    pub openrouter_key: String,
+    #[serde(default = "default_openrouter_model")]
+    pub openrouter_model: String,
+    #[serde(default)]
+    pub groq_key: String,
+    #[serde(default = "default_groq_model")]
+    pub groq_model: String,
+}
+
+fn default_openrouter_model() -> String {
+    "openrouter/free".into()
+}
+
+fn default_groq_model() -> String {
+    "llama-3.1-8b-instant".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayStatusPos {
+    pub x_norm: f32,
+    pub y_norm: f32,
+}
+
+impl Default for OverlayStatusPos {
+    fn default() -> Self {
+        Self {
+            x_norm: 0.985,
+            y_norm: 0.935,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,14 +117,22 @@ pub struct AppConfig {
     pub capture_method: String,     // "dxgi" | "wgc" | "gdi"
     pub ocr_engine: String,         // "windows_ocr" | "onnx_directml"
     pub onnx_use_gpu: bool,         // true = DirectML GPU, false = CPU
-    pub onnx_models_dir: String,    // folder containing det.onnx, rec.onnx, ppocr_keys.txt
+    pub onnx_models_dir: String,    // folder containing det.onnx, rec.onnx, rec.yml
     pub translator_engine: String,  // "google_free" | "google_cloud" | "gemini" | "openai" | "deepl" | "ollama"
+    #[serde(default)]
+    pub llm_prompt: String,
     pub translation_mode: String,   // "auto" | "hotkey" | "hold"
     pub overlay_visible: bool,
     pub auto_translate_active: bool,
     pub scan_interval_ms: u64,
     #[serde(default = "default_auto_hide")]
     pub auto_hide_seconds: u64,
+    #[serde(default = "default_true")]
+    pub instant_hide: bool,
+    #[serde(default)]
+    pub show_overlay_status: bool,
+    #[serde(default)]
+    pub overlay_status_pos: OverlayStatusPos,
     pub diff_threshold: f32,
     pub upscale_factor: f32,
     pub contrast_boost: bool,
@@ -130,7 +170,7 @@ fn default_full_screen_zone() -> TranslationZone {
             width: 1920,
             height: 1080,
         },
-        output_mode: "separate".into(),
+        output_mode: "in_place".into(),
         output_rect: Rect {
             x: 280,
             y: 780,
@@ -170,12 +210,16 @@ impl Default for AppConfig {
             onnx_use_gpu: true,
             onnx_models_dir: default_models_dir(),
             translator_engine: "google_free".into(),
+            llm_prompt: String::new(),
             translation_mode: "auto".into(),
             overlay_visible: true,
             auto_translate_active: true,
-            scan_interval_ms: 250,
+            scan_interval_ms: 60,
             auto_hide_seconds: 0,
-            diff_threshold: 0.025,
+            instant_hide: true,
+            show_overlay_status: false,
+            overlay_status_pos: OverlayStatusPos::default(),
+            diff_threshold: 0.015,
             upscale_factor: 1.8,
             contrast_boost: true,
             minimize_to_tray: true,
@@ -190,13 +234,17 @@ impl Default for AppConfig {
             api_keys: ApiKeysConfig {
                 google_cloud_key: String::new(),
                 gemini_key: String::new(),
-                gemini_model: "gemini-2.5-flash".into(),
+                gemini_model: "gemini-3.5-flash-lite".into(),
                 openai_key: String::new(),
                 openai_model: "gpt-4o-mini".into(),
                 openai_base_url: "https://api.openai.com/v1".into(),
                 deepl_key: String::new(),
                 ollama_url: "http://localhost:11434".into(),
                 ollama_model: "qwen2.5:7b".into(),
+                openrouter_key: String::new(),
+                openrouter_model: default_openrouter_model(),
+                groq_key: String::new(),
+                groq_model: default_groq_model(),
             },
             zones: vec![
                 TranslationZone {
@@ -235,44 +283,6 @@ impl Default for AppConfig {
                         border_radius: 12,
                         text_align: "center".into(),
                         animation: "fade".into(),
-                    },
-                },
-                TranslationZone {
-                    id: "zone-stats".into(),
-                    name: "HUD / Stats".into(),
-                    enabled: false,
-                    full_screen: false,
-                    preserve_layout: true,
-        adaptive_font_size: true,
-                    capture_rect: Rect {
-                        x: 40,
-                        y: 40,
-                        width: 420,
-                        height: 200,
-                    },
-                    output_mode: "in_place".into(),
-                    output_rect: Rect {
-                        x: 40,
-                        y: 40,
-                        width: 420,
-                        height: 200,
-                    },
-                    visual: TextVisualStyle {
-                        preset_id: "cyber-neon".into(),
-                        font_family: "JetBrains Mono".into(),
-                        font_size: 16,
-                        font_weight: 600,
-                        text_color: "#00F0FF".into(),
-                        outline_color: "#05070B".into(),
-                        outline_width: 1.2,
-                        shadow_blur: 8,
-                        glow_color: "#00F0FF".into(),
-                        glow_intensity: 0.55,
-                        backdrop_opacity: 0.25,
-                        backdrop_blur: 6,
-                        border_radius: 8,
-                        text_align: "left".into(),
-                        animation: "slide".into(),
                     },
                 },
             ],

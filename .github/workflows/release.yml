@@ -40,6 +40,6 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "LumaLens v__VERSION__"
-          releaseBody: "Optimized Windows release build with ONNX DirectML & Windows OCR support."
+          releaseBody: "LumaLens v1.2.0 — OpenRouter & Groq free AI providers, JSON batch translation, OCR icon-prefix cleanup & length-limited prompt presets, optional non-technical overlay status bar, enhanced instant hide with OCR scene-change clear & anti-flicker debounce, false-positive/echo suppression, OCR crash & artifact fixes, safe overlay testing, and synced zones."
           releaseDraft: true
           prerelease: false

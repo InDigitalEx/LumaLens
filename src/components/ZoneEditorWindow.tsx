@@ -41,27 +41,58 @@ const FONT_FAMILIES = [
 export function ZoneEditorWindow() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [statusDrag, setStatusDrag] = useState<{
+    startX: number;
+    startY: number;
+    origXNorm: number;
+    origYNorm: number;
+  } | null>(null);
   const [showSample, setShowSample] = useState(true);
   const [editingStyleZoneId, setEditingStyleZoneId] = useState<string | null>(null);
   const [renamingZoneId, setRenamingZoneId] = useState<string | null>(null);
 
   useEffect(() => {
-    invoke<AppConfig>("get_config").then(setConfig).catch(() => {});
+    const syncConfig = () => {
+      invoke<AppConfig>("get_config").then(setConfig).catch(() => {});
+    };
+    syncConfig();
     const unlisten = listen<AppConfig>("config-updated", (e) => {
-      setConfig((prev) =>
-        prev
-          ? {
-              ...prev,
-              overlayVisible: e.payload.overlayVisible,
-              autoTranslateActive: e.payload.autoTranslateActive,
-            }
-          : e.payload
-      );
+      setConfig(e.payload);
     });
+    window.addEventListener("focus", syncConfig);
     return () => {
       unlisten.then((fn) => fn());
+      window.removeEventListener("focus", syncConfig);
     };
   }, []);
+
+  useEffect(() => {
+    if (!statusDrag) return;
+    const onMove = (e: MouseEvent) => {
+      const dx = (e.clientX - statusDrag.startX) / Math.max(window.innerWidth, 1);
+      const dy = (e.clientY - statusDrag.startY) / Math.max(window.innerHeight, 1);
+      const nextX = Math.min(0.99, Math.max(0.02, statusDrag.origXNorm + dx));
+      const nextY = Math.min(0.96, Math.max(0.02, statusDrag.origYNorm + dy));
+      setConfig((prev) =>
+        prev ? { ...prev, overlayStatusPos: { xNorm: nextX, yNorm: nextY } } : prev
+      );
+    };
+    const onUp = () => {
+      setStatusDrag(null);
+      setConfig((prev) => {
+        if (prev) {
+          invoke("save_config", { newConfig: prev }).catch(() => {});
+        }
+        return prev;
+      });
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [statusDrag]);
 
   useEffect(() => {
     if (!drag || !config) return;
@@ -120,6 +151,11 @@ export function ZoneEditorWindow() {
 
   const isFullScreenActive = config.fullScreenMode;
 
+  const persistConfig = (next: AppConfig) => {
+    setConfig(next);
+    invoke("save_config", { newConfig: next }).catch(() => {});
+  };
+
   const saveAndExit = async () => {
     await invoke("save_config", { newConfig: config });
     await invoke("close_zone_editor");
@@ -127,23 +163,33 @@ export function ZoneEditorWindow() {
 
   const updateZone = (id: string, patch: Partial<TranslationZone>) => {
     if (id === config.fullScreenZone.id) {
-      setConfig({
+      const next: AppConfig = {
         ...config,
         fullScreenZone: { ...config.fullScreenZone, ...patch },
-      });
+      };
+      if (patch.enabled !== undefined || patch.outputMode !== undefined) {
+        persistConfig(next);
+      } else {
+        setConfig(next);
+      }
       return;
     }
-    setConfig({
+    const next: AppConfig = {
       ...config,
       zones: config.zones.map((z) => (z.id === id ? { ...z, ...patch } : z)),
-    });
+    };
+    if (patch.enabled !== undefined || patch.outputMode !== undefined) {
+      persistConfig(next);
+    } else {
+      setConfig(next);
+    }
   };
 
   const toggleDedicatedFullScreen = () => {
     const next = !config.fullScreenMode;
     setRenamingZoneId(null);
     setEditingStyleZoneId(next ? config.fullScreenZone.id : null);
-    setConfig({ ...config, fullScreenMode: next });
+    persistConfig({ ...config, fullScreenMode: next });
   };
 
   const addNewZone = () => {
@@ -161,12 +207,12 @@ export function ZoneEditorWindow() {
       outputRect: { x: 240, y: 110, width: 520, height: 110 },
       visual: { ...VISUAL_PRESETS[0].style },
     };
-    setConfig({ ...config, zones: [...config.zones, newZone] });
+    persistConfig({ ...config, zones: [...config.zones, newZone] });
   };
 
   const removeZone = (id: string) => {
     if (editingStyleZoneId === id) setEditingStyleZoneId(null);
-    setConfig({ ...config, zones: config.zones.filter((z) => z.id !== id) });
+    persistConfig({ ...config, zones: config.zones.filter((z) => z.id !== id) });
   };
 
   const visibleZones = config.fullScreenMode
@@ -216,6 +262,40 @@ export function ZoneEditorWindow() {
           <Check className="w-3.5 h-3.5" />
           {t.editor.saveAndClose}
         </button>
+        {!isFullScreenActive && config.zones.filter((z) => !z.fullScreen).length > 0 && (
+          <div className="w-full flex items-center justify-center gap-1.5 flex-wrap pt-1 border-t border-white/10">
+            {config.zones
+              .filter((z) => !z.fullScreen)
+              .map((z) => (
+                <button
+                  key={z.id}
+                  type="button"
+                  onClick={() => updateZone(z.id, { enabled: !z.enabled })}
+                  title={
+                    z.enabled
+                      ? isRu ? "Нажмите, чтобы выключить зону" : "Click to disable zone"
+                      : isRu ? "Нажмите, чтобы включить зону" : "Click to enable zone"
+                  }
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                    z.enabled
+                      ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-100 hover:bg-emerald-500/25"
+                      : "bg-rose-500/10 border-rose-500/35 text-rose-200/80 hover:bg-rose-500/20"
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      z.enabled
+                        ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                        : "bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.85)]"
+                    }`}
+                  />
+                  <span className="truncate max-w-[140px]">
+                    {z.name || (isRu ? "Без названия" : "Untitled")}
+                  </span>
+                </button>
+              ))}
+          </div>
+        )}
       </div>
 
       {/* No Active Zones Warning */}
@@ -675,7 +755,7 @@ export function ZoneEditorWindow() {
             </div>
 
             {/* Output Box (Violet) */}
-            {(zone.outputMode === "separate" || zone.fullScreen) && (
+            {zone.outputMode === "separate" && (
               <div
                 onMouseDown={(e) =>
                   setDrag({
@@ -760,6 +840,43 @@ export function ZoneEditorWindow() {
           </div>
         );
       })}
+
+      {/* Draggable Overlay Status Indicator */}
+      {config.showOverlayStatus && (() => {
+        const statusPos = config.overlayStatusPos ?? { xNorm: 0.985, yNorm: 0.935 };
+        const statusTx = statusPos.xNorm > 0.65 ? "-100%" : statusPos.xNorm < 0.35 ? "0%" : "-50%";
+        const statusTy = statusPos.yNorm > 0.65 ? "-100%" : statusPos.yNorm < 0.35 ? "0%" : "-50%";
+        return (
+          <div
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              setStatusDrag({
+                startX: e.clientX,
+                startY: e.clientY,
+                origXNorm: statusPos.xNorm,
+                origYNorm: statusPos.yNorm,
+              });
+            }}
+            style={{
+              left: `${(statusPos.xNorm * 100).toFixed(2)}%`,
+              top: `${(statusPos.yNorm * 100).toFixed(2)}%`,
+              transform: `translate(${statusTx}, ${statusTy})`,
+            }}
+            title={
+              isRu
+                ? "Перетащите, чтобы изменить позицию статус-бара"
+                : "Drag to reposition the overlay status pill"
+            }
+            className="fixed z-40 flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/85 border border-emerald-400/50 hover:border-emerald-300 backdrop-blur-md shadow-[0_0_16px_rgba(16,185,129,0.25)] cursor-move select-none transition-colors"
+          >
+            <Move className="w-3 h-3 text-emerald-300 shrink-0" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+            <span className="text-[11px] font-medium text-white/95 tracking-wide whitespace-nowrap">
+              {isRu ? "Статус перевода · перетащите" : "Translation status · drag"}
+            </span>
+          </div>
+        );
+      })()}
     </div>
   );
 }

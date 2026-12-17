@@ -28,10 +28,16 @@ fn save_config(app: AppHandle, state: tauri::State<AppState>, new_config: AppCon
     let auto_active = new_config.auto_translate_active;
     let overlay_vis = new_config.overlay_visible;
     let auto_start = new_config.auto_start;
-    {
+    let engine_or_translator_changed = {
         let mut guard = state.config.write();
+        let changed = guard.ocr_engine != new_config.ocr_engine
+            || guard.translator_engine != new_config.translator_engine
+            || guard.source_lang != new_config.source_lang
+            || guard.target_lang != new_config.target_lang
+            || guard.onnx_models_dir != new_config.onnx_models_dir;
         *guard = new_config.clone();
-    }
+        changed
+    };
     state.config_gen.fetch_add(1, Ordering::Relaxed);
     config::save_config(&new_config).map_err(|e| e.to_string())?;
     sync_autostart(&app, auto_start);
@@ -39,6 +45,14 @@ fn save_config(app: AppHandle, state: tauri::State<AppState>, new_config: AppCon
     set_overlay_visibility(&app, overlay_vis);
     register_hotkeys(&app, &new_config);
     let _ = app.emit("config-updated", new_config);
+    if !auto_active || !overlay_vis {
+        let _ = app.emit("overlay-clear", ());
+        let _ = app.emit("overlay-status", "idle");
+    } else if engine_or_translator_changed {
+        translator::clear_cache();
+        let _ = app.emit("overlay-clear", ());
+        let _ = app.emit("overlay-status", "switching");
+    }
     Ok(())
 }
 
@@ -57,9 +71,16 @@ fn translate_now(app: AppHandle) {
 
 #[tauri::command]
 fn test_overlay(app: AppHandle, state: tauri::State<AppState>) {
-    set_overlay_visibility(&app, true);
     let cfg = state.config.read().clone();
-    let active_zones: Vec<&config::TranslationZone> = if cfg.full_screen_mode { vec![&cfg.full_screen_zone] } else { cfg.zones.iter().filter(|z| z.enabled && !z.full_screen).collect() };
+    let was_off = !cfg.overlay_visible;
+    set_overlay_visibility(&app, true);
+    let _ = app.emit("overlay-test-preview", true);
+
+    let active_zones: Vec<&config::TranslationZone> = if cfg.full_screen_mode {
+        vec![&cfg.full_screen_zone]
+    } else {
+        cfg.zones.iter().filter(|z| z.enabled && !z.full_screen).collect()
+    };
     for zone in active_zones {
         let _ = app.emit(
             "translation-update",
@@ -72,11 +93,29 @@ fn test_overlay(app: AppHandle, state: tauri::State<AppState>) {
             },
         );
     }
+
+    if was_off {
+        let app_c = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(3500)).await;
+            let still_off = {
+                let st = app_c.state::<AppState>();
+                let c = st.config.read();
+                !c.overlay_visible
+            };
+            let _ = app_c.emit("overlay-test-preview", false);
+            if still_off {
+                let _ = app_c.emit("overlay-clear", ());
+                set_overlay_visibility(&app_c, false);
+            }
+        });
+    }
 }
 
 #[tauri::command]
 fn preview_zone_style(app: AppHandle, zone_id: String, sample_text: String) {
     set_overlay_visibility(&app, true);
+    let _ = app.emit("overlay-test-preview", true);
     let _ = app.emit(
         "translation-update",
         worker::ZoneTranslationPayload {
@@ -119,13 +158,58 @@ fn check_ppocr_models(models_dir: String, variant: Option<String>) -> ModelsStat
 #[tauri::command]
 async fn download_ppocr_models(
     app: AppHandle,
+    state: tauri::State<'_, AppState>,
     models_dir: String,
     variant: Option<String>,
 ) -> Result<ModelsStatus, String> {
+    // Pause translation while removing old model files and downloading fresh ones
+    {
+        let mut cfg = state.config.write();
+        if cfg.auto_translate_active {
+            cfg.auto_translate_active = false;
+            let _ = config::save_config(&cfg);
+            let lang = cfg.ui_language.clone();
+            let vis = cfg.overlay_visible;
+            drop(cfg);
+            state.config_gen.fetch_add(1, Ordering::Relaxed);
+            tray::update_tray_state(&app, &lang, false, vis);
+            let _ = app.emit("config-updated", state.config.read().clone());
+        }
+    }
     ocr::download_ppocr_models(&app, &models_dir, variant.as_deref())
         .await
         .map_err(|e| e.to_string())?;
     Ok(ocr::check_models(&models_dir, variant.as_deref()))
+}
+
+#[tauri::command]
+fn delete_ppocr_models(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    models_dir: String,
+    variant: Option<String>,
+) -> Result<ModelsStatus, String> {
+    let target_engine = match variant.as_deref() {
+        Some("server") | Some("medium") | Some("v6-medium") => "onnx_server",
+        _ => "onnx_directml",
+    };
+    let should_switch = {
+        let mut cfg = state.config.write();
+        let active_matches = cfg.ocr_engine == target_engine;
+        if active_matches {
+            cfg.ocr_engine = "windows_ocr".into();
+        }
+        cfg.auto_translate_active = false;
+        let _ = config::save_config(&cfg);
+        active_matches
+    };
+    state.config_gen.fetch_add(1, Ordering::Relaxed);
+    let updated_cfg = state.config.read().clone();
+    tray::update_tray_state(&app, &updated_cfg.ui_language, updated_cfg.auto_translate_active, updated_cfg.overlay_visible);
+    let _ = app.emit("config-updated", updated_cfg);
+    let _ = should_switch;
+
+    ocr::delete_models(&models_dir, variant.as_deref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -158,9 +242,30 @@ fn hide_to_tray(app: AppHandle) {
     }
 }
 
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("Only http/https URLs are allowed".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = trimmed;
+    }
+    Ok(())
 }
 
 fn sync_autostart(app: &AppHandle, enabled: bool) {
@@ -185,6 +290,9 @@ pub fn toggle_overlay_internal(app: &AppHandle) -> bool {
     set_overlay_visibility(app, next_state);
     tray::update_tray_state(app, &lang, next_state, next_state);
     let _ = app.emit("config-updated", state.config.read().clone());
+    if !next_state {
+        let _ = app.emit("overlay-clear", ());
+    }
     next_state
 }
 
@@ -244,6 +352,10 @@ pub fn open_zone_editor_internal(app: &AppHandle) {
             let size = mon.size();
             let _ = editor.set_position(PhysicalPosition::new(pos.x, pos.y));
             let _ = editor.set_size(PhysicalSize::new(size.width, size.height.saturating_sub(1)));
+        }
+        if let Some(state) = app.try_state::<AppState>() {
+            let latest = state.config.read().clone();
+            let _ = editor.emit("config-updated", latest);
         }
         let _ = editor.show();
         let _ = editor.set_focus();
@@ -372,10 +484,12 @@ pub fn run() {
             reset_config,
             check_ppocr_models,
             download_ppocr_models,
+            delete_ppocr_models,
             open_zone_editor,
             close_zone_editor,
             test_translation,
             hide_to_tray,
+            open_external_url,
             quit_app,
         ])
         .run(tauri::generate_context!())

@@ -29,13 +29,13 @@ export function ModelDownloadModal({
 
   const title = isServer
     ? isRu
-      ? "Установить нейросеть PP-OCRv4 HD (Макс. точность)?"
-      : "Install PP-OCRv4 HD Neural OCR?"
+      ? "Установить нейросеть PP-OCRv6 Medium HD (Макс. точность)?"
+      : "Install PP-OCRv6 Medium HD Neural OCR?"
     : isRu
-      ? "Установить нейросеть PP-OCRv4 (Быстрая)?"
-      : "Install PP-OCRv4 Neural OCR?";
+      ? "Установить нейросеть PP-OCRv6 Small (Быстрая)?"
+      : "Install PP-OCRv6 Small Neural OCR?";
 
-  const sizeLabel = isServer ? "~203 МБ" : "~15 МБ";
+  const sizeLabel = isServer ? "~132 МБ" : "~30 МБ";
 
   const description = isServer
     ? isRu
@@ -59,12 +59,12 @@ export function ModelDownloadModal({
         ]
     : isRu
       ? [
-          "Лёгкая загрузка (~15 МБ) и быстрый отклик",
+          "Лёгкая загрузка (~30 МБ) и быстрый отклик",
           "Намного лучше встроенного OCR справляется с обводкой и фоном",
           "Скачивается в один клик — ничего настраивать вручную не нужно",
         ]
       : [
-          "Lightweight ~15 MB download with fast response",
+          "Lightweight ~30 MB download with fast response",
           "Much better than built-in OCR on outlined text and noisy scenes",
           "One-click setup with zero manual configuration",
         ];

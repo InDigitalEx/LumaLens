@@ -7,6 +7,8 @@ export type TranslatorEngine =
   | "google_cloud"
   | "gemini"
   | "openai"
+  | "openrouter"
+  | "groq"
   | "deepl"
   | "ollama";
 export type TranslationMode = "auto" | "hotkey" | "hold";
@@ -64,6 +66,10 @@ export interface ApiKeysConfig {
   openaiKey: string;
   openaiModel: string;
   openaiBaseUrl: string;
+  openrouterKey: string;
+  openrouterModel: string;
+  groqKey: string;
+  groqModel: string;
   deeplKey: string;
   ollamaUrl: string;
   ollamaModel: string;
@@ -80,11 +86,15 @@ export interface AppConfig {
   onnxUseGpu: boolean;
   onnxModelsDir: string;
   translatorEngine: TranslatorEngine;
+  llmPrompt?: string;
   translationMode: TranslationMode;
   overlayVisible: boolean;
   autoTranslateActive: boolean;
   scanIntervalMs: number;
   autoHideSeconds: number;
+  instantHide: boolean;
+  showOverlayStatus?: boolean;
+  overlayStatusPos?: { xNorm: number; yNorm: number };
   diffThreshold: number;
   upscaleFactor: number;
   contrastBoost: boolean;
@@ -104,6 +114,7 @@ export interface TranslatedBlock {
   yNorm: number;
   wNorm: number;
   hNorm: number;
+  lineHNorm?: number;
 }
 
 export interface ZoneTranslationPayload {
@@ -120,6 +131,7 @@ export interface PipelineStatusPayload {
   ocrText: string;
   translatedText: string;
   latencyMs: number;
+  ocrMs?: number;
 }
 
 export interface ModelsStatus {
